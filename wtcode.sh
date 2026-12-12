@@ -20,8 +20,10 @@ shopt -s extglob
 # --without-agent-env CMD... -- run CMD without the env vars a coding agent
 # marks its subprocesses with (the ones above, and the rest of their kind), so
 # a tool started for a new, separate session (--detach) doesn't think it is
-# nested inside the agent that asked wtcode to start it
-WTCODE_AGENT_ENV_RE='^(CLAUDECODE|CLAUDE_CODE_[A-Z_]+|CURSOR_AGENT|GEMINI_CLI|CODEX_[A-Z_]+)$'
+# nested inside the agent that asked wtcode to start it. only the markers of
+# the agent's running session: configuration the user exported themselves
+# (CLAUDE_CODE_USE_BEDROCK, CODEX_HOME, ...) must still reach the tool
+WTCODE_AGENT_ENV_RE='^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_(ENTRYPOINT|EXECPATH|SSE_PORT|SESSION_[A-Z_]+|CHILD_[A-Z_]+|MESSAGING_[A-Z_]+)|CURSOR_AGENT|GEMINI_CLI|CODEX_SANDBOX[A-Z_]*)$'
 --without-agent-env() {
   local v unset=()
   for v in $(compgen -e); do
@@ -963,12 +965,12 @@ APPLESCRIPT
 # its own worktree: the tool gets a terminal of its own, nothing current is
 # typed into, selected or resized, and wtcode returns right away.
 #
-# The tool is run directly as the new window's command rather than typed into
-# a fresh shell there (as the send-keys modes do): input typed before that
-# shell is ready goes through the tty's line buffer, which drops whatever
-# exceeds MAX_CANON (1024 bytes on macOS) -- a long prompt for claude would
-# never run. Once the tool exits, a login shell takes over in the worktree, so
-# the window stays open there like it would after a send-keys.
+# Where it can, the tool is run as the new window's own command rather than
+# typed into a fresh shell there (as the send-keys modes do): input typed
+# before that shell is ready goes through the tty's line buffer, which drops
+# whatever exceeds MAX_CANON (1024 bytes on macOS) -- a long prompt for claude
+# would never run. Once the tool exits, a login shell takes over in the
+# worktree, so the window stays open there like it would after a send-keys.
 #
 # Backends, the first that applies:
 #   inside tmux      a new, unselected window in the current session
@@ -998,18 +1000,30 @@ APPLESCRIPT
   --launch-detached--tmux "$@"
 }
 
+# --launch-script LINE... -- a throwaway script of these lines, which removes
+# itself as it starts; prints its path. keeps a command of any length out of
+# what has size limits: a tty's line buffer, a tmux command (~16KB)
+--launch-script() {
+  local script
+  script=$(mktemp "${TMPDIR:-/tmp}/wtcode-run.XXXXXX") || return 1
+  { echo 'rm -f -- "$0"'; printf '%s\n' "$@"; } > "$script" || { rm -f "$script"; return 1; }
+  echo "$script"
+}
+
 # Terminal.app: `do script` without `in` opens a new window, which Terminal
 # also brings to the front -- so the window that was in front is put back on
 # top right after. Unlike tmux, Terminal can only type the command into the
-# new window's shell (which gets Terminal's own environment, not ours, so
-# there are no agent env vars to drop); a line too long for the tty's buffer
-# (see above) is moved into a throwaway script, and just running that is typed
+# new window's shell. That shell gets Terminal's own environment, not ours:
+# no agent env vars to drop, but its PATH may not have the tool we found, so
+# the tool is typed as the path we found it at. Lines that may not fit the
+# tty's buffer (see above) go in a throwaway script; then that's what's typed
 --launch-detached--macos--Apple_Terminal() {
-  local cd_cmd="cd $(@q "$PWD")" run_cmd="$(@q "$@")" result
-  if (( ${#run_cmd} > 900 )); then
-    local script
-    script=$(mktemp "${TMPDIR:-/tmp}/wtcode-run.XXXXXX") || return 1
-    printf 'rm -f -- "$0"\n%s\n' "$run_cmd" > "$script"
+  local tool=$1 found result script=; shift
+  [[ $tool == */* ]] || ! found=$(type -P -- "$tool") || tool=$found
+  local cd_cmd="cd $(@q "$PWD")" run_cmd="$(@q "$tool" "$@")"
+  # the tty's limit is in bytes, and both lines are queued before the shell reads them
+  if (( $(printf '%s\n%s\n' "$cd_cmd" "$run_cmd" | wc -c) > 900 )); then
+    script=$(--launch-script "$run_cmd") || return 1
     run_cmd="bash $(@q "$script")"
   fi
   result=$(osascript - "$cd_cmd" "$run_cmd" <<'APPLESCRIPT'
@@ -1030,8 +1044,11 @@ on run argv
   end tell
 end run
 APPLESCRIPT
-  ) || return 1
-  [[ $result == OK ]] || return 1
+  ) || result=
+  if [[ $result != OK ]]; then
+    [[ -z $script ]] || rm -f "$script"   # (the tmux fallback writes its own)
+    return 1
+  fi
   --msg "started in the background, in a new Terminal window"
 }
 
@@ -1041,28 +1058,38 @@ APPLESCRIPT
     --msg "--detach needs tmux to run the tool in, but it isn't installed"
     exit 1
   fi
-  local name out
+  local name out script
   name=$(git branch --show-current 2>/dev/null) || name=
   [[ -n $name ]] || name=$(basename "$PWD")
-  # PATH: the tool was resolved with ours, not the tmux server's
-  local opts=(-c "$PWD" -n "$name" -e "PATH=$PATH" -P -F '#{session_name}:#{window_index} #{pane_id}')
-  # the window drops agent env vars itself (the tmux server's global
-  # environment may carry them), and so does the tmux client (when it starts
-  # the server, its environment becomes that global one)
-  local run=("$BASH" -c '
-    for v in $(compgen -e); do [[ $v =~ $0 ]] && unset "$v"; done
-    "$@"; exec "${SHELL:-sh}" -l' "$WTCODE_AGENT_ENV_RE" "$@")
+  # what the window runs, in a script: a tmux command can't carry a long
+  # prompt. it drops agent env vars itself (the tmux server's global
+  # environment may carry them), and uses our PATH, which found the tool, not
+  # the server's. `trap : INT`: a tool ended with ^C must not take the
+  # non-interactive bash running it down too (bash exits on a child's SIGINT),
+  # or the window would close instead of leaving the shell
+  script=$(--launch-script \
+    "re=$(@q "$WTCODE_AGENT_ENV_RE")" \
+    'for v in $(compgen -e); do [[ $v =~ $re ]] && unset "$v"; done' \
+    "export PATH=$(@q "$PATH")" \
+    'trap : INT' \
+    "$(@q "$@")" \
+    'exec "${SHELL:-sh}" -l') || exit
+  local opts=(-c "$PWD" -n "$name" -P -F '#{session_name}:#{window_index} #{pane_id}') run=("$BASH" "$script")
+  # (and the tmux client is run without them too: when it starts the server,
+  # its environment becomes that global one)
   if [[ -n ${TMUX:-} ]]; then
     local session
-    session=$(tmux display -p ${TMUX_PANE:+-t "$TMUX_PANE"} '#{session_id}') || exit
-    out=$(--without-agent-env tmux new-window -d -t "$session:" "${opts[@]}" -- "${run[@]}") || exit
+    session=$(tmux display -p ${TMUX_PANE:+-t "$TMUX_PANE"} '#{session_id}') &&
+    out=$(--without-agent-env tmux new-window -d -t "$session:" "${opts[@]}" -- "${run[@]}") ||
+      { rm -f "$script"; exit 1; }
     --msg "started in the background, in tmux window $out"
   else
     # one session collects them all; new-session is the fallback, not a
     # has-session check first, so two wtcodes racing to create it both work
     out=$(--without-agent-env tmux new-window -d -t =wtcode-detached: "${opts[@]}" -- "${run[@]}" 2>/dev/null) ||
     out=$(--without-agent-env tmux new-session -d -s wtcode-detached "${opts[@]}" -- "${run[@]}" 2>/dev/null) ||
-    out=$(--without-agent-env tmux new-window -d -t =wtcode-detached: "${opts[@]}" -- "${run[@]}") || exit
+    out=$(--without-agent-env tmux new-window -d -t =wtcode-detached: "${opts[@]}" -- "${run[@]}") ||
+      { rm -f "$script"; exit 1; }
     --msg "started in the background, in tmux window $out -- see it with: tmux attach -t wtcode-detached"
   fi
 }
