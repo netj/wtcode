@@ -51,7 +51,7 @@ ${WTCODE_DEBUG:+set -x}
     sed 's|^[-/]*||; s|[-/]*$||'   # trim leading/trailing hyphens/slashes
 }
 
-WTCODE_VERSION=0.7.1
+WTCODE_VERSION=0.7.2
 --version() { echo "wtcode $WTCODE_VERSION"; }
 --help() {
   cat <<USAGE

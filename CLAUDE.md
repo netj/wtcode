@@ -1,7 +1,7 @@
 # wtcode
 
 A bash script that streamlines git-worktree selection/creation and launches code tools.
-Published to GitHub, PyPI, and Homebrew.
+Published to GitHub, PyPI, and Homebrew (the same bash script on every channel).
 
 ## Project structure
 
@@ -99,6 +99,7 @@ WTCODE_TERMINAL_MODE=exec WTCODE_TMUX_MODE=exec ./wtcode.sh BRANCH echo hello
    ```
 6. Update Homebrew formula in `netj/homebrew-tap`:
    - Compute sha256: `curl -sL https://github.com/netj/wtcode/archive/refs/tags/vX.Y.Z.tar.gz | shasum -a 256`
+   - The formula body must stay `bin.install "wtcode.sh" => "wtcode"` (no uv/Python, see Distribution)
    - Update `wtcode.rb` via `gh api repos/netj/homebrew-tap/contents/wtcode.rb --method PUT ...` with new url, sha256, version
 
 ## Conventions

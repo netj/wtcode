@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "wtcode"
-version = "0.7.1"
+version = "0.7.2"
 description = "Launch your favorite code tool in a git worktree"
 license = "MIT"
 readme = "README.md"
@@ -33,5 +33,6 @@ bypass-selection = true
 # Only the project's own files: hatch's default (everything not gitignored)
 # would also pick up .claude/settings.local.json, a per-checkout symlink to
 # the developer's local settings.
+# Add new top-level files the build or tests need to this list.
 [tool.hatch.build.targets.sdist]
 include = ["/wtcode.sh", "/tests", "/README.md", "/LICENSE", "/CLAUDE.md"]
