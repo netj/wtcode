@@ -51,7 +51,7 @@ wtcode [--base REF] [--detach] --exec CMD [CMD-ARGS...]
   - outside tmux, in Terminal.app: a new Terminal window, with the window you were in put back in front
   - otherwise: a window in a detached `wtcode-detached` tmux session (`tmux attach -t wtcode-detached`); set `WTCODE_DETACH_MODE=tmux` to always use this outside tmux
 
-  The agent's marker env vars (`CLAUDECODE`, …) don't reach the new tool, so it doesn't think it's nested. When the tool exits, the window stays open on a shell in the worktree.
+  wtcode only sets the working directory: the tool gets the new window's own environment, not the caller's, so a tool that needs particular env vars should set them itself (e.g. a wrapper script). When the tool exits, the window stays open on a shell in the worktree.
 - **`--help`** / **`--version`** -- Show help or version info.
 
 ### Examples

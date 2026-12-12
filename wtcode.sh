@@ -17,21 +17,6 @@ shopt -s extglob
      -n ${CODEX_SANDBOX:-} || -n ${CODEX_SANDBOX_NETWORK_DISABLED:-} ]]
 }
 
-# --without-agent-env CMD... -- run CMD without the env vars a coding agent
-# marks its subprocesses with (the ones above, and the rest of their kind), so
-# a tool started for a new, separate session (--detach) doesn't think it is
-# nested inside the agent that asked wtcode to start it. only the markers of
-# the agent's running session: configuration the user exported themselves
-# (CLAUDE_CODE_USE_BEDROCK, CODEX_HOME, ...) must still reach the tool
-WTCODE_AGENT_ENV_RE='^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_(ENTRYPOINT|EXECPATH|SSE_PORT|SESSION_[A-Z_]+|CHILD_[A-Z_]+|MESSAGING_[A-Z_]+)|CURSOR_AGENT|GEMINI_CLI|CODEX_SANDBOX[A-Z_]*)$'
---without-agent-env() {
-  local v unset=()
-  for v in $(compgen -e); do
-    [[ $v =~ $WTCODE_AGENT_ENV_RE ]] && unset+=(-u "$v")
-  done
-  env ${unset[@]+"${unset[@]}"} "$@"
-}
-
 # declare all WTCODE_* env vars and their defaults in one place
 : ${WTCODE_TOOL:=${WTCODE_CMD:-}}   # WTCODE_CMD: deprecated alias
 : ${WTCODE_USE_CURRENT_BRANCH:=false}
@@ -1013,14 +998,10 @@ APPLESCRIPT
 # Terminal.app: `do script` without `in` opens a new window, which Terminal
 # also brings to the front -- so the window that was in front is put back on
 # top right after. Unlike tmux, Terminal can only type the command into the
-# new window's shell. That shell gets Terminal's own environment, not ours:
-# no agent env vars to drop, but its PATH may not have the tool we found, so
-# the tool is typed as the path we found it at. Lines that may not fit the
-# tty's buffer (see above) go in a throwaway script; then that's what's typed
+# new window's shell. Lines that may not fit the tty's buffer (see above) go
+# in a throwaway script; then that's what's typed
 --launch-detached--macos--Apple_Terminal() {
-  local tool=$1 found result script=; shift
-  [[ $tool == */* ]] || ! found=$(type -P -- "$tool") || tool=$found
-  local cd_cmd="cd $(@q "$PWD")" run_cmd="$(@q "$tool" "$@")"
+  local cd_cmd="cd $(@q "$PWD")" run_cmd="$(@q "$@")" result script=
   # the tty's limit is in bytes, and both lines are queued before the shell reads them
   if (( $(printf '%s\n%s\n' "$cd_cmd" "$run_cmd" | wc -c) > 900 )); then
     script=$(--launch-script "$run_cmd") || return 1
@@ -1062,33 +1043,26 @@ APPLESCRIPT
   name=$(git branch --show-current 2>/dev/null) || name=
   [[ -n $name ]] || name=$(basename "$PWD")
   # what the window runs, in a script: a tmux command can't carry a long
-  # prompt. it drops agent env vars itself (the tmux server's global
-  # environment may carry them), and uses our PATH, which found the tool, not
-  # the server's. `trap : INT`: a tool ended with ^C must not take the
+  # prompt. `trap : INT`: a tool ended with ^C must not take the
   # non-interactive bash running it down too (bash exits on a child's SIGINT),
   # or the window would close instead of leaving the shell
   script=$(--launch-script \
-    "re=$(@q "$WTCODE_AGENT_ENV_RE")" \
-    'for v in $(compgen -e); do [[ $v =~ $re ]] && unset "$v"; done' \
-    "export PATH=$(@q "$PATH")" \
     'trap : INT' \
     "$(@q "$@")" \
     'exec "${SHELL:-sh}" -l') || exit
   local opts=(-c "$PWD" -n "$name" -P -F '#{session_name}:#{window_index} #{pane_id}') run=("$BASH" "$script")
-  # (and the tmux client is run without them too: when it starts the server,
-  # its environment becomes that global one)
   if [[ -n ${TMUX:-} ]]; then
     local session
     session=$(tmux display -p ${TMUX_PANE:+-t "$TMUX_PANE"} '#{session_id}') &&
-    out=$(--without-agent-env tmux new-window -d -t "$session:" "${opts[@]}" -- "${run[@]}") ||
+    out=$(tmux new-window -d -t "$session:" "${opts[@]}" -- "${run[@]}") ||
       { rm -f "$script"; exit 1; }
     --msg "started in the background, in tmux window $out"
   else
     # one session collects them all; new-session is the fallback, not a
     # has-session check first, so two wtcodes racing to create it both work
-    out=$(--without-agent-env tmux new-window -d -t =wtcode-detached: "${opts[@]}" -- "${run[@]}" 2>/dev/null) ||
-    out=$(--without-agent-env tmux new-session -d -s wtcode-detached "${opts[@]}" -- "${run[@]}" 2>/dev/null) ||
-    out=$(--without-agent-env tmux new-window -d -t =wtcode-detached: "${opts[@]}" -- "${run[@]}") ||
+    out=$(tmux new-window -d -t =wtcode-detached: "${opts[@]}" -- "${run[@]}" 2>/dev/null) ||
+    out=$(tmux new-session -d -s wtcode-detached "${opts[@]}" -- "${run[@]}" 2>/dev/null) ||
+    out=$(tmux new-window -d -t =wtcode-detached: "${opts[@]}" -- "${run[@]}") ||
       { rm -f "$script"; exit 1; }
     --msg "started in the background, in tmux window $out -- see it with: tmux attach -t wtcode-detached"
   fi
