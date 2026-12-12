@@ -35,6 +35,14 @@ targets "the current terminal" outside of exec, make sure it's disabled by
 one of those knobs too, or add a new one and disable it here — otherwise
 running the test suite can inject text into an unrelated live session.
 
+`--detach` never types into an existing pane, but it does create tmux
+windows/sessions, even outside tmux. `tests/test.sh` therefore points
+`TMUX_TMPDIR` at a throwaway dir, so the default tmux server is a private
+one. The detach tests each start their own server there (`--private-tmux`)
+and point `TMUX` at it. To try `--detach` by hand without touching your real
+session, do the same: `TMUX_TMPDIR=$(mktemp -d) ./wtcode.sh --detach ...`
+with `TMUX` unset.
+
 Manual smoke tests:
 
 ```sh

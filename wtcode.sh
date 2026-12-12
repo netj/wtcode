@@ -17,6 +17,19 @@ shopt -s extglob
      -n ${CODEX_SANDBOX:-} || -n ${CODEX_SANDBOX_NETWORK_DISABLED:-} ]]
 }
 
+# --without-agent-env CMD... -- run CMD without the env vars a coding agent
+# marks its subprocesses with (the ones above, and the rest of their kind), so
+# a tool started for a new, separate session (--detach) doesn't think it is
+# nested inside the agent that asked wtcode to start it
+WTCODE_AGENT_ENV_RE='^(CLAUDECODE|CLAUDE_CODE_[A-Z_]+|CURSOR_AGENT|GEMINI_CLI|CODEX_[A-Z_]+)$'
+--without-agent-env() {
+  local v unset=()
+  for v in $(compgen -e); do
+    [[ $v =~ $WTCODE_AGENT_ENV_RE ]] && unset+=(-u "$v")
+  done
+  env ${unset[@]+"${unset[@]}"} "$@"
+}
+
 # declare all WTCODE_* env vars and their defaults in one place
 : ${WTCODE_TOOL:=${WTCODE_CMD:-}}   # WTCODE_CMD: deprecated alias
 : ${WTCODE_USE_CURRENT_BRANCH:=false}
@@ -25,6 +38,7 @@ shopt -s extglob
 : ${WTCODE_BRANCH_ORDER:=}      # initial picker order: recent|name|full
 # where the picker remembers its last state; set to empty to disable
 : ${WTCODE_STATE_FILE=${XDG_STATE_HOME:-$HOME/.local/state}/wtcode/state}
+: ${WTCODE_DETACH:=false}       # start the tool in the background (also: --detach)
 if --running-under-coding-agent; then
   : ${WTCODE_TMUX_MODE:=exec}
   : ${WTCODE_TERMINAL_MODE:=exec}
@@ -57,8 +71,8 @@ WTCODE_VERSION=0.7.1
   cat <<USAGE
 wtcode $WTCODE_VERSION -- launch a code tool in a git worktree
 
-Usage: wtcode [--base REF] [BRANCH] [CMD [CMD-ARGS...]]
-       wtcode --exec CMD [CMD-ARGS...]
+Usage: wtcode [--base REF] [--detach] [BRANCH] [CMD [CMD-ARGS...]]
+       wtcode [--base REF] [--detach] --exec CMD [CMD-ARGS...]
 
   BRANCH     Git branch or worktree name to switch to.
              If omitted and fzf is available, interactively select one.
@@ -72,6 +86,14 @@ Usage: wtcode [--base REF] [BRANCH] [CMD [CMD-ARGS...]]
   --exec     Skip branch argument; select interactively, then launch CMD.
 
   --base REF Fork a brand-new branch from REF (same as \$WTCODE_BASE_REF).
+
+  --detach   Start CMD in the background and return right away, leaving the
+             current pane/window alone (same as WTCODE_DETACH=true), e.g. for
+             a coding agent spinning off a sub-task into its own worktree.
+             Runs in a new tmux window that isn't selected: in the current
+             session inside tmux, else in a detached session named
+             wtcode-detached (tmux attach -t wtcode-detached).
+             Needs tmux; overrides WTCODE_TMUX_MODE/WTCODE_TERMINAL_MODE.
 
 Interactive picker keys (when BRANCH is omitted):
   ctrl-s     scope: all, worktree, local, remote (all and worktree also show and
@@ -119,7 +141,10 @@ Environment variables:
                          instead of send-keys, since send-keys/AppleScript would inject
                          keystrokes into a pane/tab/window the agent doesn't control while
                          it's still working. Set the env var explicitly to override.
-  WTCODE_DEBUG           Enable debug tracing when set
+                         An agent that wants the tool in its own window, without
+                         waiting for it, should use --detach instead.
+  WTCODE_DETACH          Set to true to always --detach
+  WTCODE_DEBUG          Enable debug tracing when set
   GIT_WORKTREE_ROOT      Override the directory where worktrees are created
 
 Examples:
@@ -128,6 +153,7 @@ Examples:
   wtcode feature-x claude --resume  # launch claude with --resume
   wtcode --exec claude --resume     # select interactively, launch claude --resume
   wtcode :new-feature               # create new branch and worktree
+  wtcode --detach :fix-x claude "fix x"  # start claude on a new branch, in the background
   WTCODE_TOOL=cursor wtcode feature  # use cursor as the default tool
 USAGE
 }
@@ -924,6 +950,54 @@ APPLESCRIPT
 }
 
 ###############################################################################
+## --launch-detached -- start the tool out of sight, without taking focus
+###############################################################################
+# For spinning off parallel work, e.g. a coding agent starting a sub-task in
+# its own worktree: the tool gets a terminal of its own, nothing current is
+# typed into, selected or resized, and wtcode returns right away.
+#
+# The tool is run directly as the new window's command rather than typed into
+# a fresh shell there (as the send-keys modes do): input typed before that
+# shell is ready goes through the tty's line buffer, which drops whatever
+# exceeds MAX_CANON (1024 bytes on macOS) -- a long prompt for claude would
+# never run. Once the tool exits, a login shell takes over in the worktree, so
+# the window stays open there like it would after a send-keys.
+#
+# tmux is the only backend for now, used inside tmux or not; another one
+# (zellij, screen, a terminal app's background tab) can go here, as long as it
+# doesn't take focus. Prints where it went: SESSION:WINDOW %PANE
+--launch-detached() {
+  if ! type tmux &>/dev/null; then
+    --msg "--detach needs tmux to run the tool in, but it isn't installed"
+    exit 1
+  fi
+  local name out
+  name=$(git branch --show-current 2>/dev/null) || name=
+  [[ -n $name ]] || name=$(basename "$PWD")
+  # PATH: the tool was resolved with ours, not the tmux server's
+  local opts=(-c "$PWD" -n "$name" -e "PATH=$PATH" -P -F '#{session_name}:#{window_index} #{pane_id}')
+  # the window drops agent env vars itself (the tmux server's global
+  # environment may carry them), and so does the tmux client (when it starts
+  # the server, its environment becomes that global one)
+  local run=("$BASH" -c '
+    for v in $(compgen -e); do [[ $v =~ $0 ]] && unset "$v"; done
+    "$@"; exec "${SHELL:-sh}" -l' "$WTCODE_AGENT_ENV_RE" "$@")
+  if [[ -n ${TMUX:-} ]]; then
+    local session
+    session=$(tmux display -p ${TMUX_PANE:+-t "$TMUX_PANE"} '#{session_id}') || exit
+    out=$(--without-agent-env tmux new-window -d -t "$session:" "${opts[@]}" -- "${run[@]}") || exit
+    --msg "started in the background, in tmux window $out"
+  else
+    # one session collects them all; new-session is the fallback, not a
+    # has-session check first, so two wtcodes racing to create it both work
+    out=$(--without-agent-env tmux new-window -d -t =wtcode-detached: "${opts[@]}" -- "${run[@]}" 2>/dev/null) ||
+    out=$(--without-agent-env tmux new-session -d -s wtcode-detached "${opts[@]}" -- "${run[@]}" 2>/dev/null) ||
+    out=$(--without-agent-env tmux new-window -d -t =wtcode-detached: "${opts[@]}" -- "${run[@]}") || exit
+    --msg "started in the background, in tmux window $out -- see it with: tmux attach -t wtcode-detached"
+  fi
+}
+
+###############################################################################
 ## --launch-code-tool -- resolve and exec the tool in the worktree
 ###############################################################################
 --launch-code-tool() {
@@ -953,6 +1027,11 @@ APPLESCRIPT
   [[ $1 == claude ]] && --provision-claude-settings
 
   --msg "launching: $*"
+
+  if [[ $WTCODE_DETACH == true ]]; then
+    --launch-detached "$@"
+    return 0
+  fi
 
   # when inside tmux, default to send-keys for command history access
   # set WTCODE_TMUX_MODE=exec to opt out and exec directly
@@ -1038,11 +1117,13 @@ APPLESCRIPT
   --launch-code-tool "$@"
 }
 
-# global options (before BRANCH/CMD): --base REF
-while [[ ${1-} == --base || ${1-} == --base=* ]]; do
-  if [[ $1 == --base=* ]]; then WTCODE_BASE_REF=${1#--base=}; shift
-  else WTCODE_BASE_REF=${2:?--base needs a ref}; shift 2
-  fi
+# global options (before BRANCH/CMD): --base REF, --detach
+while [[ ${1-} == --base || ${1-} == --base=* || ${1-} == --detach ]]; do
+  case $1 in
+    --base=*) WTCODE_BASE_REF=${1#--base=}; shift ;;
+    --base)   WTCODE_BASE_REF=${2:?--base needs a ref}; shift 2 ;;
+    --detach) WTCODE_DETACH=true; shift ;;
+  esac
 done
 
 # dispatch $1 as a function when it starts with -

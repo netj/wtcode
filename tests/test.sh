@@ -18,6 +18,13 @@ unset WTCODE_DEBUG WTCODE_CMD WTCODE_TOOL GIT_WORKTREE_ROOT 2>/dev/null || true
 # unrelated tmux session.
 unset TMUX TMUX_PANE TERM_PROGRAM TERMINAL_EMULATOR 2>/dev/null || true
 export WTCODE_TERMINAL_MODE=exec WTCODE_TMUX_MODE=exec
+unset WTCODE_DETACH 2>/dev/null || true
+# --detach talks to tmux even outside it (a detached `wtcode` session on the
+# default server); point the default server at a throwaway socket dir, so
+# nothing here can reach the real one. tests that need tmux start their own
+# server there (see --private-tmux) and kill it after
+TMUX_TMPDIR=$(mktemp -d); export TMUX_TMPDIR
+trap 'tmux kill-server 2>/dev/null; rm -rf "$TMUX_TMPDIR"' EXIT
 # the picker remembers its last state on disk; tests must not touch the real
 # one (individual tests opt in by pointing this at a temp file)
 export WTCODE_STATE_FILE=
@@ -670,6 +677,85 @@ test_no_provisioning_for_non_claude_tools() {
 }
 
 ###############################################################################
+# tests for --detach (a private tmux server under the test's TMUX_TMPDIR)
+###############################################################################
+
+# --private-tmux DIR -- this test's own tmux server, which `tmux` reaches by
+# default from here on; prints nothing. (SHELL=/bin/sh: the shell a window
+# falls back to after its tool exits, kept quick and free of anyone's profile)
+--private-tmux() {
+  export TMUX_TMPDIR=$1/tmux; mkdir -p "$TMUX_TMPDIR"
+  export SHELL=/bin/sh
+  trap 'tmux kill-server 2>/dev/null' EXIT
+}
+
+# --wait-for FILE -- until a detached tool has written FILE (up to ~5s)
+--wait-for() {
+  local i
+  for i in {1..50}; do [[ -s $1 ]] && return 0; perl -e 'select undef,undef,undef,0.1'; done
+  echo "  $(red FAIL): timed out waiting for $1" >&2; return 1
+}
+
+# a tool that records where it ran, what it got, and whether it thought it
+# was nested in an agent
+--recording-tool() {
+  printf '#!/usr/bin/env bash\n{ pwd; printf "%%s|" "$@"; echo; echo "${CLAUDECODE-unset} ${CLAUDE_CODE_ENTRYPOINT-unset}"; } > %q\n' "$2" > "$1"
+  chmod +x "$1"
+}
+
+test_detach_inside_tmux_starts_an_unselected_window() {
+  local dir=$1 out long
+  --private-tmux "$dir"
+  tmux new-session -d -s mine -x 120 -y 40
+  export TMUX="$(tmux display -p '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p '#{pane_id}')
+  mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"
+  # a prompt far longer than a tty line buffer takes (MAX_CANON is 1024 on macOS)
+  long=$(printf 'word %.0s' {1..600})
+  out=$(CLAUDECODE=1 CLAUDE_CODE_ENTRYPOINT=cli PATH="$dir/bin:$PATH" "$WTCODE" --detach :spin tool "it's" "$long" 2>&1) ||
+    { echo "  $(red FAIL): wtcode --detach failed: $out" >&2; return 1; }
+  assert_contains "$out" "in tmux window mine:1 %" "says where it went" || return 1
+  --wait-for "$dir/ran" || return 1
+  assert_eq "$GIT_WORKTREE_ROOT/spin" "$(sed -n 1p "$dir/ran")" "ran in the new worktree" || return 1
+  assert_eq "it's|$long|" "$(sed -n 2p "$dir/ran")" "args arrive intact, however long" || return 1
+  assert_eq "unset unset" "$(sed -n 3p "$dir/ran")" "the tool isn't told it's nested in the agent" || return 1
+  assert_eq "0 $TMUX_PANE" "$(tmux display -p -t mine '#{window_index} #{pane_id}')" "the current window/pane stays selected" || return 1
+  assert_eq "spin" "$(tmux display -p -t mine:1 '#{window_name}')" "window named after the branch" || return 1
+  # after the tool exits, the window stays open on a shell in the worktree
+  perl -e 'select undef,undef,undef,0.3'
+  assert_eq "2" "$(tmux list-windows -t mine | wc -l | tr -d ' ')" "window kept open after the tool exits"
+}
+
+test_detach_outside_tmux_collects_into_one_session() {
+  local dir=$1 out
+  --private-tmux "$dir"
+  mkdir "$dir/bin"
+  --recording-tool "$dir/bin/tool1" "$dir/ran1"; --recording-tool "$dir/bin/tool2" "$dir/ran2"
+  out=$(PATH="$dir/bin:$PATH" "$WTCODE" --detach :one tool1 2>&1) || { echo "  $(red FAIL): $out" >&2; return 1; }
+  assert_contains "$out" "tmux attach -t wtcode-detached" "says how to see it" || return 1
+  PATH="$dir/bin:$PATH" WTCODE_DETACH=true "$WTCODE" :two tool2 >/dev/null 2>&1 || return 1
+  --wait-for "$dir/ran1" && --wait-for "$dir/ran2" || return 1
+  assert_eq "$GIT_WORKTREE_ROOT/one" "$(sed -n 1p "$dir/ran1")" "first in its worktree" || return 1
+  assert_eq "$GIT_WORKTREE_ROOT/two" "$(sed -n 1p "$dir/ran2")" "second in its worktree" || return 1
+  assert_eq "one two" "$(tmux list-windows -t =wtcode-detached -F '#{window_name}' | tr '\n' ' ' | sed 's/ $//')" "both in one wtcode-detached session"
+}
+
+test_detach_without_tmux_fails_instead_of_exec() {
+  local dir=$1 out rc=0 p f path=
+  # PATH as is, minus tmux: a dir that has it is replaced by links to the rest
+  mkdir "$dir/bin"
+  local IFS=:; for p in $PATH; do
+    if [[ -x $p/tmux ]]; then
+      for f in "$p"/*; do [[ ${f##*/} == tmux ]] || ln -sf "$f" "$dir/bin/"; done
+      p=$dir/bin
+    fi
+    path+=${path:+:}$p
+  done; unset IFS
+  out=$(PATH=$path "$WTCODE" --detach :nope true 2>&1) || rc=$?
+  [[ $rc -ne 0 ]] || { echo "  $(red FAIL): should fail rather than run in the foreground" >&2; return 1; }
+  assert_contains "$out" "needs tmux" "explains why"
+}
+
+###############################################################################
 # main
 ###############################################################################
 
@@ -715,6 +801,9 @@ ALL_TESTS=(
   test_no_provisioning_for_non_claude_tools
   test_provisions_trust_flags_in_claude_json
   test_trust_flags_not_overwritten_if_entry_exists
+  test_detach_inside_tmux_starts_an_unselected_window
+  test_detach_outside_tmux_collects_into_one_session
+  test_detach_without_tmux_fails_instead_of_exec
 )
 
 if [[ $# -gt 0 ]]; then
