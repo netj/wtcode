@@ -3,6 +3,26 @@
 A bash script that streamlines git-worktree selection/creation and launches code tools.
 Published to GitHub, PyPI, and Homebrew (the same bash script on every channel).
 
+## Purpose and principles
+
+wtcode's one job: pick or create the git worktree for a branch, and start
+the given tool there. The only thing it changes for the tool is the working
+directory.
+
+- **Do one thing best.** Don't take on what the tool can do for itself.
+  If a tool needs particular env vars, flags, or setup, that belongs in the
+  tool, e.g. a `myclaude.sh` wrapper passed as the tool. wtcode doesn't
+  forward, strip, or rewrite the caller's environment, and doesn't try to
+  foresee every tool's needs.
+- **Keep things stupid simple.** Prefer the plain approach that covers the
+  common case over machinery for edge cases. Before adding a knob, a
+  fallback, or special handling, ask whether it's wtcode's job at all. If
+  the problem belongs to the tool, the terminal, or the user's setup, leave
+  it there.
+
+How the tool is launched (exec, tmux send-keys, `--detached` into a new
+window) is part of the job. What runs inside that launch is not.
+
 ## Project structure
 
 - `wtcode.sh` — the main bash script (canonical source)
@@ -56,6 +76,16 @@ pane/tab/window happens to be current. If you add a new mechanism that
 targets "the current terminal" outside of exec, make sure it's disabled by
 one of those knobs too, or add a new one and disable it here — otherwise
 running the test suite can inject text into an unrelated live session.
+
+`--detached` never types into an existing pane, but it does open new windows:
+outside tmux, a Terminal.app window via AppleScript, which `tests/test.sh`
+disables with `WTCODE_DETACHED_MODE=tmux` (the Terminal tests opt back in
+with a fake `osascript`). It also creates tmux windows/sessions, even
+outside tmux. `tests/test.sh` therefore points `TMUX_TMPDIR` at a throwaway
+dir, so the default tmux server is a private one. The detached tests each
+start their own server there (`--private-tmux`) and point `TMUX` at it. To
+try `--detached` by hand without touching your real session, do the same:
+`TMUX_TMPDIR=$(mktemp -d) ./wtcode.sh --detached ...` with `TMUX` unset.
 
 Manual smoke tests:
 

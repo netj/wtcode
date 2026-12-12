@@ -25,6 +25,8 @@ shopt -s extglob
 : ${WTCODE_BRANCH_ORDER:=}      # initial picker order: recent|name|full
 # where the picker remembers its last state; set to empty to disable
 : ${WTCODE_STATE_FILE=${XDG_STATE_HOME:-$HOME/.local/state}/wtcode/state}
+: ${WTCODE_DETACHED:=false}       # start the tool in the background (also: --detached)
+: ${WTCODE_DETACHED_MODE:=auto}   # where --detached goes outside tmux: auto|tmux
 if --running-under-coding-agent; then
   : ${WTCODE_TMUX_MODE:=exec}
   : ${WTCODE_TERMINAL_MODE:=exec}
@@ -57,8 +59,8 @@ WTCODE_VERSION=0.7.1
   cat <<USAGE
 wtcode $WTCODE_VERSION -- launch a code tool in a git worktree
 
-Usage: wtcode [--base REF] [BRANCH] [CMD [CMD-ARGS...]]
-       wtcode --exec CMD [CMD-ARGS...]
+Usage: wtcode [--base REF] [--detached] [BRANCH] [CMD [CMD-ARGS...]]
+       wtcode [--base REF] [--detached] --exec CMD [CMD-ARGS...]
 
   BRANCH     Git branch or worktree name to switch to.
              If omitted and fzf is available, interactively select one.
@@ -72,6 +74,16 @@ Usage: wtcode [--base REF] [BRANCH] [CMD [CMD-ARGS...]]
   --exec     Skip branch argument; select interactively, then launch CMD.
 
   --base REF Fork a brand-new branch from REF (same as \$WTCODE_BASE_REF).
+
+  --detached Start CMD in the background and return right away, leaving the
+             current pane/window alone (same as WTCODE_DETACHED=true), e.g. for
+             a coding agent spinning off a sub-task into its own worktree.
+             Inside tmux, runs in a new window of the current session that
+             isn't selected. Outside, opens a new Terminal.app window behind
+             the current one (macOS), else falls back to a window in a
+             detached tmux session named wtcode-detached
+             (tmux attach -t wtcode-detached).
+             Overrides WTCODE_TMUX_MODE/WTCODE_TERMINAL_MODE.
 
 Interactive picker keys (when BRANCH is omitted):
   ctrl-s     scope: all, worktree, local, remote (all and worktree also show and
@@ -119,6 +131,13 @@ Environment variables:
                          instead of send-keys, since send-keys/AppleScript would inject
                          keystrokes into a pane/tab/window the agent doesn't control while
                          it's still working. Set the env var explicitly to override.
+                         An agent that wants the tool in its own window, without
+                         waiting for it, should use --detached instead.
+  WTCODE_DETACHED        Set to true to always run --detached
+  WTCODE_DETACHED_MODE   Outside tmux, where --detached starts the tool:
+                           auto - a new terminal app window if supported
+                                  (Terminal.app), else tmux (default)
+                           tmux - always a detached tmux session
   WTCODE_DEBUG           Enable debug tracing when set
   GIT_WORKTREE_ROOT      Override the directory where worktrees are created
 
@@ -128,6 +147,7 @@ Examples:
   wtcode feature-x claude --resume  # launch claude with --resume
   wtcode --exec claude --resume     # select interactively, launch claude --resume
   wtcode :new-feature               # create new branch and worktree
+  wtcode --detached :fix-x claude "fix x"  # start claude on a new branch, in the background
   WTCODE_TOOL=cursor wtcode feature  # use cursor as the default tool
 USAGE
 }
@@ -924,6 +944,131 @@ APPLESCRIPT
 }
 
 ###############################################################################
+## --launch-detached -- start the tool out of sight, without taking focus
+###############################################################################
+# For spinning off parallel work, e.g. a coding agent starting a sub-task in
+# its own worktree: the tool gets a terminal of its own, nothing current is
+# typed into, selected or resized, and wtcode returns right away.
+#
+# Where it can, the tool is run as the new window's own command rather than
+# typed into a fresh shell there (as the send-keys modes do): input typed
+# before that shell is ready goes through the tty's line buffer, which drops
+# whatever exceeds MAX_CANON (1024 bytes on macOS) -- a long prompt for claude
+# would never run. Once the tool exits, a login shell takes over in the
+# worktree, so the window stays open there like it would after a send-keys.
+#
+# Backends, the first that applies:
+#   inside tmux      a new, unselected window in the current session
+#   outside tmux     a new window of the terminal app, if it can open one and
+#                    hand focus back (--launch-detached--macos--$TERM_PROGRAM;
+#                    skipped with WTCODE_DETACHED_MODE=tmux)
+#   otherwise        a window in a detached tmux session, wtcode-detached
+# Another one (zellij, screen, another terminal app) can go in the same way,
+# as long as it doesn't keep the focus.
+--launch-detached() {
+  if [[ -n ${TMUX:-} ]]; then
+    --launch-detached--tmux "$@"
+    return
+  fi
+  case $WTCODE_DETACHED_MODE in
+    auto)
+      local termprog=${TERM_PROGRAM-${TERMINAL_EMULATOR-}}
+      if [[ -n $termprog ]] && type osascript &>/dev/null &&
+         type -- "--launch-detached--macos--$termprog" &>/dev/null; then
+        "--launch-detached--macos--$termprog" "$@" && return
+        --msg "could not open a new $termprog window; using tmux instead"
+      fi
+      ;;
+    tmux) ;;
+    *) --msg "unknown WTCODE_DETACHED_MODE: $WTCODE_DETACHED_MODE (expected: auto, tmux)" ;;
+  esac
+  --launch-detached--tmux "$@"
+}
+
+# --launch-script LINE... -- a throwaway script of these lines, which removes
+# itself as it starts; prints its path. keeps a command of any length out of
+# what has size limits: a tty's line buffer, a tmux command (~16KB)
+--launch-script() {
+  local script
+  script=$(mktemp "${TMPDIR:-/tmp}/wtcode-run.XXXXXX") || return 1
+  { echo 'rm -f -- "$0"'; printf '%s\n' "$@"; } > "$script" || { rm -f "$script"; return 1; }
+  echo "$script"
+}
+
+# Terminal.app: `do script` without `in` opens a new window, which Terminal
+# also brings to the front -- so the window that was in front is put back on
+# top right after. Unlike tmux, Terminal can only type the command into the
+# new window's shell. Lines that may not fit the tty's buffer (see above) go
+# in a throwaway script; then that's what's typed
+--launch-detached--macos--Apple_Terminal() {
+  local cd_cmd="cd $(@q "$PWD")" run_cmd="$(@q "$@")" result script=
+  # the tty's limit is in bytes, and both lines are queued before the shell reads them
+  if (( $(printf '%s\n%s\n' "$cd_cmd" "$run_cmd" | wc -c) > 900 )); then
+    script=$(--launch-script "$run_cmd") || return 1
+    run_cmd="bash $(@q "$script")"
+  fi
+  result=$(osascript - "$cd_cmd" "$run_cmd" <<'APPLESCRIPT'
+on run argv
+  tell application "Terminal"
+    try
+      set prev to missing value
+      if (count of windows) > 0 then set prev to front window
+      set t to do script (item 1 of argv as text)
+      repeat with i from 2 to count of argv
+        do script (item i of argv as text) in t
+      end repeat
+      if prev is not missing value then set frontmost of prev to true
+      return "OK"
+    on error
+      return "NOTFOUND"
+    end try
+  end tell
+end run
+APPLESCRIPT
+  ) || result=
+  if [[ $result != OK ]]; then
+    [[ -z $script ]] || rm -f "$script"   # (the tmux fallback writes its own)
+    return 1
+  fi
+  --msg "started in the background, in a new Terminal window"
+}
+
+# tmux, inside it or not. Prints where it went: SESSION:WINDOW %PANE
+--launch-detached--tmux() {
+  if ! type tmux &>/dev/null; then
+    --msg "--detached needs tmux to run the tool in, but it isn't installed"
+    exit 1
+  fi
+  local name out script
+  name=$(git branch --show-current 2>/dev/null) || name=
+  [[ -n $name ]] || name=$(basename "$PWD")
+  # what the window runs, in a script: a tmux command can't carry a long
+  # prompt. `trap : INT`: a tool ended with ^C must not take the
+  # non-interactive bash running it down too (bash exits on a child's SIGINT),
+  # or the window would close instead of leaving the shell
+  script=$(--launch-script \
+    'trap : INT' \
+    "$(@q "$@")" \
+    'exec "${SHELL:-sh}" -l') || exit
+  local opts=(-c "$PWD" -n "$name" -P -F '#{session_name}:#{window_index} #{pane_id}') run=("$BASH" "$script")
+  if [[ -n ${TMUX:-} ]]; then
+    local session
+    session=$(tmux display -p ${TMUX_PANE:+-t "$TMUX_PANE"} '#{session_id}') &&
+    out=$(tmux new-window -d -t "$session:" "${opts[@]}" -- "${run[@]}") ||
+      { rm -f "$script"; exit 1; }
+    --msg "started in the background, in tmux window $out"
+  else
+    # one session collects them all; new-session is the fallback, not a
+    # has-session check first, so two wtcodes racing to create it both work
+    out=$(tmux new-window -d -t =wtcode-detached: "${opts[@]}" -- "${run[@]}" 2>/dev/null) ||
+    out=$(tmux new-session -d -s wtcode-detached "${opts[@]}" -- "${run[@]}" 2>/dev/null) ||
+    out=$(tmux new-window -d -t =wtcode-detached: "${opts[@]}" -- "${run[@]}") ||
+      { rm -f "$script"; exit 1; }
+    --msg "started in the background, in tmux window $out -- see it with: tmux attach -t wtcode-detached"
+  fi
+}
+
+###############################################################################
 ## --launch-code-tool -- resolve and exec the tool in the worktree
 ###############################################################################
 --launch-code-tool() {
@@ -953,6 +1098,11 @@ APPLESCRIPT
   [[ $1 == claude ]] && --provision-claude-settings
 
   --msg "launching: $*"
+
+  if [[ $WTCODE_DETACHED == true ]]; then
+    --launch-detached "$@"
+    return 0
+  fi
 
   # when inside tmux, default to send-keys for command history access
   # set WTCODE_TMUX_MODE=exec to opt out and exec directly
@@ -1038,11 +1188,13 @@ APPLESCRIPT
   --launch-code-tool "$@"
 }
 
-# global options (before BRANCH/CMD): --base REF
-while [[ ${1-} == --base || ${1-} == --base=* ]]; do
-  if [[ $1 == --base=* ]]; then WTCODE_BASE_REF=${1#--base=}; shift
-  else WTCODE_BASE_REF=${2:?--base needs a ref}; shift 2
-  fi
+# global options (before BRANCH/CMD): --base REF, --detached
+while [[ ${1-} == --base || ${1-} == --base=* || ${1-} == --detached ]]; do
+  case $1 in
+    --base=*) WTCODE_BASE_REF=${1#--base=}; shift ;;
+    --base)   WTCODE_BASE_REF=${2:?--base needs a ref}; shift 2 ;;
+    --detached) WTCODE_DETACHED=true; shift ;;
+  esac
 done
 
 # dispatch $1 as a function when it starts with -

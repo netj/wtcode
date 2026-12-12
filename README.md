@@ -37,14 +37,21 @@ ln -s "$PWD/wtcode.sh" /usr/local/bin/wtcode
 ## Usage
 
 ```
-wtcode [BRANCH] [CMD [CMD-ARGS...]]
-wtcode --exec CMD [CMD-ARGS...]
+wtcode [--base REF] [--detached] [BRANCH] [CMD [CMD-ARGS...]]
+wtcode [--base REF] [--detached] --exec CMD [CMD-ARGS...]
 ```
 
 - **`BRANCH`** -- Git branch or worktree name. If omitted and [fzf](https://github.com/junegunn/fzf) is available, interactively select one. Surround with `:` to create a new branch (use `:::name` or `name:::` to avoid fzf matching the colons).
 - **`CMD`** -- Command to launch in the worktree. Defaults to `$WTCODE_TOOL`, or the first available of: `claude`, `aider`, `codex`, `$SHELL`.
   When `CMD` resolves to plain `claude` (no extra args) in a worktree that already existed, wtcode launches `claude /resume` so it opens straight into your last session there. Press `Esc` in the picker to start a new session instead.
 - **`--exec`** -- Skip the branch argument; select interactively via fzf, then launch `CMD`.
+- **`--base REF`** -- Fork a brand-new branch from `REF`.
+- **`--detached`** -- Start `CMD` in the background and return right away, leaving your current pane/window alone. Useful when a coding agent spins off a sub-task into its own worktree, e.g. `wtcode --detached :fix-x claude "fix x"`. Where the tool goes:
+  - inside tmux: a new window in the current session, not selected
+  - outside tmux, in Terminal.app: a new Terminal window, with the window you were in put back in front
+  - otherwise: a window in a detached `wtcode-detached` tmux session (`tmux attach -t wtcode-detached`); set `WTCODE_DETACHED_MODE=tmux` to always use this outside tmux
+
+  wtcode only sets the working directory: the tool gets the new window's own environment, not the caller's, so a tool that needs particular env vars should set them itself (e.g. a wrapper script). When the tool exits, the window stays open on a shell in the worktree.
 - **`--help`** / **`--version`** -- Show help or version info.
 
 ### Examples
@@ -69,6 +76,8 @@ WTCODE_TOOL=cursor wtcode feature  # use cursor as default tool
 | `WTCODE_BRANCH_SCOPE` | Initial picker scope: `all`, `worktree`, `local`, `remote` |
 | `WTCODE_BRANCH_ORDER` | Initial picker order: `recent`, `name`, `full` (remote/name) |
 | `WTCODE_STATE_FILE` | Where the picker remembers its last state (default `$XDG_STATE_HOME/wtcode/state`; empty disables) |
+| `WTCODE_DETACHED` | Set to `true` to always `--detached` |
+| `WTCODE_DETACHED_MODE` | Outside tmux, where `--detached` goes: `auto` (a new Terminal.app window if possible, else tmux; default) or `tmux` |
 | `WTCODE_DEBUG` | Enable debug tracing when set to any value |
 | `GIT_WORKTREE_ROOT` | Override the directory where worktrees are created |
 
