@@ -35,8 +35,10 @@ targets "the current terminal" outside of exec, make sure it's disabled by
 one of those knobs too, or add a new one and disable it here — otherwise
 running the test suite can inject text into an unrelated live session.
 
-`--detach` never types into an existing pane, but it does create tmux
-windows/sessions, even outside tmux. `tests/test.sh` therefore points
+`--detach` never types into an existing pane, but it does open new windows:
+outside tmux, a Terminal.app window via AppleScript, which `tests/test.sh`
+disables with `WTCODE_DETACH_MODE=tmux` (the Terminal tests opt back in with a
+fake `osascript`). It also creates tmux windows/sessions, even outside tmux. `tests/test.sh` therefore points
 `TMUX_TMPDIR` at a throwaway dir, so the default tmux server is a private
 one. The detach tests each start their own server there (`--private-tmux`)
 and point `TMUX` at it. To try `--detach` by hand without touching your real

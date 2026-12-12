@@ -46,7 +46,12 @@ wtcode [--base REF] [--detach] --exec CMD [CMD-ARGS...]
   When `CMD` resolves to plain `claude` (no extra args) in a worktree that already existed, wtcode launches `claude /resume` so it opens straight into your last session there. Press `Esc` in the picker to start a new session instead.
 - **`--exec`** -- Skip the branch argument; select interactively via fzf, then launch `CMD`.
 - **`--base REF`** -- Fork a brand-new branch from `REF`.
-- **`--detach`** -- Start `CMD` in the background and return right away, leaving your current pane/window alone. Useful when a coding agent spins off a sub-task into its own worktree, e.g. `wtcode --detach :fix-x claude "fix x"`. The tool runs in a new tmux window that isn't selected: in the current session when inside tmux, otherwise in a detached `wtcode-detached` session (`tmux attach -t wtcode-detached`). The agent's marker env vars (`CLAUDECODE`, …) are dropped so the new tool doesn't think it's nested, and once the tool exits the window stays open on a shell in the worktree. Requires tmux.
+- **`--detach`** -- Start `CMD` in the background and return right away, leaving your current pane/window alone. Useful when a coding agent spins off a sub-task into its own worktree, e.g. `wtcode --detach :fix-x claude "fix x"`. Where the tool goes:
+  - inside tmux: a new window in the current session, not selected
+  - outside tmux, in Terminal.app: a new Terminal window, with the window you were in put back in front
+  - otherwise: a window in a detached `wtcode-detached` tmux session (`tmux attach -t wtcode-detached`); set `WTCODE_DETACH_MODE=tmux` to always use this outside tmux
+
+  The agent's marker env vars (`CLAUDECODE`, …) don't reach the new tool, so it doesn't think it's nested. When the tool exits, the window stays open on a shell in the worktree.
 - **`--help`** / **`--version`** -- Show help or version info.
 
 ### Examples
@@ -72,6 +77,7 @@ WTCODE_TOOL=cursor wtcode feature  # use cursor as default tool
 | `WTCODE_BRANCH_ORDER` | Initial picker order: `recent`, `name`, `full` (remote/name) |
 | `WTCODE_STATE_FILE` | Where the picker remembers its last state (default `$XDG_STATE_HOME/wtcode/state`; empty disables) |
 | `WTCODE_DETACH` | Set to `true` to always `--detach` |
+| `WTCODE_DETACH_MODE` | Outside tmux, where `--detach` goes: `auto` (a new Terminal.app window if possible, else tmux; default) or `tmux` |
 | `WTCODE_DEBUG` | Enable debug tracing when set to any value |
 | `GIT_WORKTREE_ROOT` | Override the directory where worktrees are created |
 

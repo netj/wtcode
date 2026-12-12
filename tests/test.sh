@@ -19,6 +19,9 @@ unset WTCODE_DEBUG WTCODE_CMD WTCODE_TOOL GIT_WORKTREE_ROOT 2>/dev/null || true
 unset TMUX TMUX_PANE TERM_PROGRAM TERMINAL_EMULATOR 2>/dev/null || true
 export WTCODE_TERMINAL_MODE=exec WTCODE_TMUX_MODE=exec
 unset WTCODE_DETACH 2>/dev/null || true
+# --detach outside tmux may script the terminal app into opening a window;
+# never that here (tests for it opt back in with a fake osascript)
+export WTCODE_DETACH_MODE=tmux
 # --detach talks to tmux even outside it (a detached `wtcode` session on the
 # default server); point the default server at a throwaway socket dir, so
 # nothing here can reach the real one. tests that need tmux start their own
@@ -739,6 +742,49 @@ test_detach_outside_tmux_collects_into_one_session() {
   assert_eq "one two" "$(tmux list-windows -t =wtcode-detached -F '#{window_name}' | tr '\n' ' ' | sed 's/ $//')" "both in one wtcode-detached session"
 }
 
+# --fake-osascript DIR REPLY -- an osascript that records its args, one per
+# line, to DIR/osascript.args and answers REPLY, never touching a real app
+--fake-osascript() {
+  mkdir -p "$1/bin"
+  printf '#!/usr/bin/env bash\ncat >/dev/null; shift; printf "%%s\\n" "$@" > %q; echo %q\n' "$1/osascript.args" "$2" > "$1/bin/osascript"
+  chmod +x "$1/bin/osascript"
+}
+
+test_detach_in_terminal_app_opens_a_window() {
+  local dir=$1 out script long
+  --fake-osascript "$dir" OK
+  mkdir -p "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"
+  out=$(TERM_PROGRAM=Apple_Terminal WTCODE_DETACH_MODE=auto PATH="$dir/bin:$PATH" "$WTCODE" --detach :term tool "a b" 2>&1) ||
+    { echo "  $(red FAIL): $out" >&2; return 1; }
+  assert_contains "$out" "new Terminal window" "says where it went" || return 1
+  assert_eq "cd $GIT_WORKTREE_ROOT/term
+tool 'a b'" "$(<"$dir/osascript.args")" "types the cd, then the command" || return 1
+  # too long to type: a throwaway script runs it instead, args intact
+  long=$(printf 'word %.0s' {1..300})
+  TERM_PROGRAM=Apple_Terminal WTCODE_DETACH_MODE=auto PATH="$dir/bin:$PATH" "$WTCODE" --detach :term2 tool "$long" >/dev/null 2>&1 || return 1
+  assert_eq "cd $GIT_WORKTREE_ROOT/term2" "$(sed -n 1p "$dir/osascript.args")" "still cds first" || return 1
+  script=$(sed -n 2p "$dir/osascript.args")
+  [[ $script == "bash "*wtcode-run.* ]] || { echo "  $(red FAIL): expected a script to run, got: $script" >&2; return 1; }
+  script=${script#bash }
+  (cd "$GIT_WORKTREE_ROOT/term2" && PATH="$dir/bin:$PATH" bash "$script")
+  assert_eq "$long|" "$(sed -n 2p "$dir/ran")" "the script runs the command" || return 1
+  [[ ! -e $script ]] || { echo "  $(red FAIL): the script should remove itself" >&2; return 1; }
+}
+
+test_detach_falls_back_to_tmux_when_terminal_app_fails() {
+  local dir=$1 out
+  --private-tmux "$dir"
+  --fake-osascript "$dir" NOTFOUND
+  --recording-tool "$dir/bin/tool" "$dir/ran"
+  out=$(TERM_PROGRAM=Apple_Terminal WTCODE_DETACH_MODE=auto PATH="$dir/bin:$PATH" "$WTCODE" --detach :fb tool 2>&1) || return 1
+  assert_contains "$out" "tmux attach -t wtcode-detached" "fell back to tmux" || return 1
+  --wait-for "$dir/ran" || return 1
+  # and WTCODE_DETACH_MODE=tmux doesn't even try the terminal app
+  rm "$dir/osascript.args"
+  TERM_PROGRAM=Apple_Terminal WTCODE_DETACH_MODE=tmux PATH="$dir/bin:$PATH" "$WTCODE" --detach :fb2 tool >/dev/null 2>&1 || return 1
+  [[ ! -e $dir/osascript.args ]] || { echo "  $(red FAIL): WTCODE_DETACH_MODE=tmux still scripted the terminal app" >&2; return 1; }
+}
+
 test_detach_without_tmux_fails_instead_of_exec() {
   local dir=$1 out rc=0 p f path=
   # PATH as is, minus tmux: a dir that has it is replaced by links to the rest
@@ -803,6 +849,8 @@ ALL_TESTS=(
   test_trust_flags_not_overwritten_if_entry_exists
   test_detach_inside_tmux_starts_an_unselected_window
   test_detach_outside_tmux_collects_into_one_session
+  test_detach_in_terminal_app_opens_a_window
+  test_detach_falls_back_to_tmux_when_terminal_app_fails
   test_detach_without_tmux_fails_instead_of_exec
 )
 

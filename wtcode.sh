@@ -39,6 +39,7 @@ WTCODE_AGENT_ENV_RE='^(CLAUDECODE|CLAUDE_CODE_[A-Z_]+|CURSOR_AGENT|GEMINI_CLI|CO
 # where the picker remembers its last state; set to empty to disable
 : ${WTCODE_STATE_FILE=${XDG_STATE_HOME:-$HOME/.local/state}/wtcode/state}
 : ${WTCODE_DETACH:=false}       # start the tool in the background (also: --detach)
+: ${WTCODE_DETACH_MODE:=auto}   # where --detach goes outside tmux: auto|tmux
 if --running-under-coding-agent; then
   : ${WTCODE_TMUX_MODE:=exec}
   : ${WTCODE_TERMINAL_MODE:=exec}
@@ -90,10 +91,12 @@ Usage: wtcode [--base REF] [--detach] [BRANCH] [CMD [CMD-ARGS...]]
   --detach   Start CMD in the background and return right away, leaving the
              current pane/window alone (same as WTCODE_DETACH=true), e.g. for
              a coding agent spinning off a sub-task into its own worktree.
-             Runs in a new tmux window that isn't selected: in the current
-             session inside tmux, else in a detached session named
-             wtcode-detached (tmux attach -t wtcode-detached).
-             Needs tmux; overrides WTCODE_TMUX_MODE/WTCODE_TERMINAL_MODE.
+             Inside tmux, runs in a new window of the current session that
+             isn't selected. Outside, opens a new Terminal.app window behind
+             the current one (macOS), else falls back to a window in a
+             detached tmux session named wtcode-detached
+             (tmux attach -t wtcode-detached).
+             Overrides WTCODE_TMUX_MODE/WTCODE_TERMINAL_MODE.
 
 Interactive picker keys (when BRANCH is omitted):
   ctrl-s     scope: all, worktree, local, remote (all and worktree also show and
@@ -144,6 +147,10 @@ Environment variables:
                          An agent that wants the tool in its own window, without
                          waiting for it, should use --detach instead.
   WTCODE_DETACH          Set to true to always --detach
+  WTCODE_DETACH_MODE     Outside tmux, where --detach starts the tool:
+                           auto - a new terminal app window if supported
+                                  (Terminal.app), else tmux (default)
+                           tmux - always a detached tmux session
   WTCODE_DEBUG          Enable debug tracing when set
   GIT_WORKTREE_ROOT      Override the directory where worktrees are created
 
@@ -963,10 +970,73 @@ APPLESCRIPT
 # never run. Once the tool exits, a login shell takes over in the worktree, so
 # the window stays open there like it would after a send-keys.
 #
-# tmux is the only backend for now, used inside tmux or not; another one
-# (zellij, screen, a terminal app's background tab) can go here, as long as it
-# doesn't take focus. Prints where it went: SESSION:WINDOW %PANE
+# Backends, the first that applies:
+#   inside tmux      a new, unselected window in the current session
+#   outside tmux     a new window of the terminal app, if it can open one and
+#                    hand focus back (--launch-detached--macos--$TERM_PROGRAM;
+#                    skipped with WTCODE_DETACH_MODE=tmux)
+#   otherwise        a window in a detached tmux session, wtcode-detached
+# Another one (zellij, screen, another terminal app) can go in the same way,
+# as long as it doesn't keep the focus.
 --launch-detached() {
+  if [[ -n ${TMUX:-} ]]; then
+    --launch-detached--tmux "$@"
+    return
+  fi
+  case $WTCODE_DETACH_MODE in
+    auto)
+      local termprog=${TERM_PROGRAM-${TERMINAL_EMULATOR-}}
+      if [[ -n $termprog ]] && type osascript &>/dev/null &&
+         type -- "--launch-detached--macos--$termprog" &>/dev/null; then
+        "--launch-detached--macos--$termprog" "$@" && return
+        --msg "could not open a new $termprog window; using tmux instead"
+      fi
+      ;;
+    tmux) ;;
+    *) --msg "unknown WTCODE_DETACH_MODE: $WTCODE_DETACH_MODE (expected: auto, tmux)" ;;
+  esac
+  --launch-detached--tmux "$@"
+}
+
+# Terminal.app: `do script` without `in` opens a new window, which Terminal
+# also brings to the front -- so the window that was in front is put back on
+# top right after. Unlike tmux, Terminal can only type the command into the
+# new window's shell (which gets Terminal's own environment, not ours, so
+# there are no agent env vars to drop); a line too long for the tty's buffer
+# (see above) is moved into a throwaway script, and just running that is typed
+--launch-detached--macos--Apple_Terminal() {
+  local cd_cmd="cd $(@q "$PWD")" run_cmd="$(@q "$@")" result
+  if (( ${#run_cmd} > 900 )); then
+    local script
+    script=$(mktemp "${TMPDIR:-/tmp}/wtcode-run.XXXXXX") || return 1
+    printf 'rm -f -- "$0"\n%s\n' "$run_cmd" > "$script"
+    run_cmd="bash $(@q "$script")"
+  fi
+  result=$(osascript - "$cd_cmd" "$run_cmd" <<'APPLESCRIPT'
+on run argv
+  tell application "Terminal"
+    try
+      set prev to missing value
+      if (count of windows) > 0 then set prev to front window
+      set t to do script (item 1 of argv as text)
+      repeat with i from 2 to count of argv
+        do script (item i of argv as text) in t
+      end repeat
+      if prev is not missing value then set frontmost of prev to true
+      return "OK"
+    on error
+      return "NOTFOUND"
+    end try
+  end tell
+end run
+APPLESCRIPT
+  ) || return 1
+  [[ $result == OK ]] || return 1
+  --msg "started in the background, in a new Terminal window"
+}
+
+# tmux, inside it or not. Prints where it went: SESSION:WINDOW %PANE
+--launch-detached--tmux() {
   if ! type tmux &>/dev/null; then
     --msg "--detach needs tmux to run the tool in, but it isn't installed"
     exit 1
