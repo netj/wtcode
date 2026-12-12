@@ -6,16 +6,34 @@ Published to GitHub, PyPI, and Homebrew.
 ## Project structure
 
 - `wtcode.sh` — the main bash script (canonical source)
-- `wtcode/` — thin Python wrapper package for PyPI/uvx (`__main__.py` execs `wtcode.sh`)
-- `wtcode/wtcode.sh` — symlink to `../wtcode.sh`
-- `pyproject.toml` — PyPI packaging config
+- `pyproject.toml` — PyPI packaging config. There is no Python package: the wheel
+  installs `wtcode.sh` as the `wtcode` script (hatch `shared-scripts`), so uv/pipx
+  only distribute it and no Python runs at runtime (a Python wrapper used to pass
+  its ignored SIGPIPE on to bash, causing "printf: write error: Broken pipe" floods)
+
+## Distribution: ship the bash script as-is (decision)
+
+wtcode is a bash script and is distributed as one, everywhere. **No Python at
+runtime, ever.** Channels are just different ways to put `wtcode.sh` on `PATH`:
+
+- Homebrew: `bin.install "wtcode.sh" => "wtcode"` (no uv, no Python)
+- PyPI/uv/pipx: the wheel carries `wtcode.sh` as a script (hatch `shared-scripts`),
+  installed as `bin/wtcode`. uv is only the delivery mechanism for that route.
+- Manual: symlink `wtcode.sh` onto `PATH`
+
+Do not reintroduce a Python package, entry point, or wrapper (`__main__.py`
+that execs the script). We had one and it caused real bugs: Python ignores
+SIGPIPE and `exec` passes that on to bash (and to every tool wtcode launches),
+so closing the picker early flooded the terminal with
+"printf: write error: Broken pipe", and bash cannot reset an ignored signal.
+Wrappers like this also tie wtcode to the user's Python version and install
+paths. If a packaging change seems to need Python code, change the packaging.
 
 ## Version
 
-Version is defined in three places — keep them in sync:
+Version is defined in two places — keep them in sync:
 - `wtcode.sh`: `WTCODE_VERSION=X.Y.Z`
 - `pyproject.toml`: `version = "X.Y.Z"`
-- `wtcode/__init__.py`: `__version__ = "X.Y.Z"`
 
 ## Testing
 
@@ -42,7 +60,7 @@ Manual smoke tests:
 ./wtcode.sh --version
 ./wtcode.sh BRANCH echo hello          # test with a real worktree
 ./wtcode.sh --exec echo hello           # test --exec (fzf selects branch)
-uvx --from . wtcode --version           # test PyPI wrapper
+uvx --from . wtcode --version           # test the PyPI/uv install path
 ```
 
 If your current shell is itself inside tmux (true for an agent shell running
@@ -60,7 +78,7 @@ WTCODE_TERMINAL_MODE=exec WTCODE_TMUX_MODE=exec ./wtcode.sh BRANCH echo hello
 
 ## Release checklist
 
-1. Bump version in all three places (see above)
+1. Bump version in both places (see above)
 2. Commit and push:
    ```sh
    git push origin main

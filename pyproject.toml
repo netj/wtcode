@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=64"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
 [project]
 name = "wtcode"
@@ -8,22 +8,30 @@ version = "0.7.1"
 description = "Launch your favorite code tool in a git worktree"
 license = "MIT"
 readme = "README.md"
-requires-python = ">=3.9"
 authors = [{name = "Jaeho Shin", email = "netj@sparcs.org"}]
 keywords = ["git", "worktree", "cli", "claude", "developer-tools"]
 classifiers = [
     "Environment :: Console",
     "Topic :: Software Development",
-    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX",
+    "Programming Language :: Unix Shell",
 ]
 
 [project.urls]
-Homepage = "https://github.com/netj/wtcode"
+Homepage = "https://github.com/netj/wtcode#readme"
 Repository = "https://github.com/netj/wtcode"
 Issues = "https://github.com/netj/wtcode/issues"
 
-[project.scripts]
-wtcode = "wtcode.__main__:main"
+# No Python package: the wheel just carries wtcode.sh into the environment's
+# bin/ as `wtcode`, so uv/pipx/pip only distribute it and nothing Python runs.
+[tool.hatch.build.targets.wheel]
+bypass-selection = true
 
-[tool.setuptools.package-data]
-wtcode = ["wtcode.sh"]
+[tool.hatch.build.targets.wheel.shared-scripts]
+"wtcode.sh" = "wtcode"
+
+# Only the project's own files: hatch's default (everything not gitignored)
+# would also pick up .claude/settings.local.json, a per-checkout symlink to
+# the developer's local settings.
+[tool.hatch.build.targets.sdist]
+include = ["/wtcode.sh", "/tests", "/README.md", "/LICENSE", "/CLAUDE.md"]
