@@ -3,6 +3,26 @@
 A bash script that streamlines git-worktree selection/creation and launches code tools.
 Published to GitHub, PyPI, and Homebrew.
 
+## Purpose and principles
+
+wtcode's one job: pick or create the git worktree for a branch, and start
+the given tool there. The only thing it changes for the tool is the working
+directory.
+
+- **Do one thing best.** Don't take on what the tool can do for itself.
+  If a tool needs particular env vars, flags, or setup, that belongs in the
+  tool, e.g. a `myclaude.sh` wrapper passed as the tool. wtcode doesn't
+  forward, strip, or rewrite the caller's environment, and doesn't try to
+  foresee every tool's needs.
+- **Keep things stupid simple.** Prefer the plain approach that covers the
+  common case over machinery for edge cases. Before adding a knob, a
+  fallback, or special handling, ask whether it's wtcode's job at all. If
+  the problem belongs to the tool, the terminal, or the user's setup, leave
+  it there.
+
+How the tool is launched (exec, tmux send-keys, `--detach` into a new
+window) is part of the job. What runs inside that launch is not.
+
 ## Project structure
 
 - `wtcode.sh` — the main bash script (canonical source)
