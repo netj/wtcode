@@ -25,8 +25,8 @@ shopt -s extglob
 : ${WTCODE_BRANCH_ORDER:=}      # initial picker order: recent|name|full
 # where the picker remembers its last state; set to empty to disable
 : ${WTCODE_STATE_FILE=${XDG_STATE_HOME:-$HOME/.local/state}/wtcode/state}
-: ${WTCODE_DETACH:=false}       # start the tool in the background (also: --detach)
-: ${WTCODE_DETACH_MODE:=auto}   # where --detach goes outside tmux: auto|tmux
+: ${WTCODE_DETACHED:=false}       # start the tool in the background (also: --detached)
+: ${WTCODE_DETACHED_MODE:=auto}   # where --detached goes outside tmux: auto|tmux
 if --running-under-coding-agent; then
   : ${WTCODE_TMUX_MODE:=exec}
   : ${WTCODE_TERMINAL_MODE:=exec}
@@ -59,8 +59,8 @@ WTCODE_VERSION=0.7.1
   cat <<USAGE
 wtcode $WTCODE_VERSION -- launch a code tool in a git worktree
 
-Usage: wtcode [--base REF] [--detach] [BRANCH] [CMD [CMD-ARGS...]]
-       wtcode [--base REF] [--detach] --exec CMD [CMD-ARGS...]
+Usage: wtcode [--base REF] [--detached] [BRANCH] [CMD [CMD-ARGS...]]
+       wtcode [--base REF] [--detached] --exec CMD [CMD-ARGS...]
 
   BRANCH     Git branch or worktree name to switch to.
              If omitted and fzf is available, interactively select one.
@@ -75,8 +75,8 @@ Usage: wtcode [--base REF] [--detach] [BRANCH] [CMD [CMD-ARGS...]]
 
   --base REF Fork a brand-new branch from REF (same as \$WTCODE_BASE_REF).
 
-  --detach   Start CMD in the background and return right away, leaving the
-             current pane/window alone (same as WTCODE_DETACH=true), e.g. for
+  --detached Start CMD in the background and return right away, leaving the
+             current pane/window alone (same as WTCODE_DETACHED=true), e.g. for
              a coding agent spinning off a sub-task into its own worktree.
              Inside tmux, runs in a new window of the current session that
              isn't selected. Outside, opens a new Terminal.app window behind
@@ -132,13 +132,13 @@ Environment variables:
                          keystrokes into a pane/tab/window the agent doesn't control while
                          it's still working. Set the env var explicitly to override.
                          An agent that wants the tool in its own window, without
-                         waiting for it, should use --detach instead.
-  WTCODE_DETACH          Set to true to always --detach
-  WTCODE_DETACH_MODE     Outside tmux, where --detach starts the tool:
+                         waiting for it, should use --detached instead.
+  WTCODE_DETACHED        Set to true to always run --detached
+  WTCODE_DETACHED_MODE   Outside tmux, where --detached starts the tool:
                            auto - a new terminal app window if supported
                                   (Terminal.app), else tmux (default)
                            tmux - always a detached tmux session
-  WTCODE_DEBUG          Enable debug tracing when set
+  WTCODE_DEBUG           Enable debug tracing when set
   GIT_WORKTREE_ROOT      Override the directory where worktrees are created
 
 Examples:
@@ -147,7 +147,7 @@ Examples:
   wtcode feature-x claude --resume  # launch claude with --resume
   wtcode --exec claude --resume     # select interactively, launch claude --resume
   wtcode :new-feature               # create new branch and worktree
-  wtcode --detach :fix-x claude "fix x"  # start claude on a new branch, in the background
+  wtcode --detached :fix-x claude "fix x"  # start claude on a new branch, in the background
   WTCODE_TOOL=cursor wtcode feature  # use cursor as the default tool
 USAGE
 }
@@ -961,7 +961,7 @@ APPLESCRIPT
 #   inside tmux      a new, unselected window in the current session
 #   outside tmux     a new window of the terminal app, if it can open one and
 #                    hand focus back (--launch-detached--macos--$TERM_PROGRAM;
-#                    skipped with WTCODE_DETACH_MODE=tmux)
+#                    skipped with WTCODE_DETACHED_MODE=tmux)
 #   otherwise        a window in a detached tmux session, wtcode-detached
 # Another one (zellij, screen, another terminal app) can go in the same way,
 # as long as it doesn't keep the focus.
@@ -970,7 +970,7 @@ APPLESCRIPT
     --launch-detached--tmux "$@"
     return
   fi
-  case $WTCODE_DETACH_MODE in
+  case $WTCODE_DETACHED_MODE in
     auto)
       local termprog=${TERM_PROGRAM-${TERMINAL_EMULATOR-}}
       if [[ -n $termprog ]] && type osascript &>/dev/null &&
@@ -980,7 +980,7 @@ APPLESCRIPT
       fi
       ;;
     tmux) ;;
-    *) --msg "unknown WTCODE_DETACH_MODE: $WTCODE_DETACH_MODE (expected: auto, tmux)" ;;
+    *) --msg "unknown WTCODE_DETACHED_MODE: $WTCODE_DETACHED_MODE (expected: auto, tmux)" ;;
   esac
   --launch-detached--tmux "$@"
 }
@@ -1036,7 +1036,7 @@ APPLESCRIPT
 # tmux, inside it or not. Prints where it went: SESSION:WINDOW %PANE
 --launch-detached--tmux() {
   if ! type tmux &>/dev/null; then
-    --msg "--detach needs tmux to run the tool in, but it isn't installed"
+    --msg "--detached needs tmux to run the tool in, but it isn't installed"
     exit 1
   fi
   local name out script
@@ -1099,7 +1099,7 @@ APPLESCRIPT
 
   --msg "launching: $*"
 
-  if [[ $WTCODE_DETACH == true ]]; then
+  if [[ $WTCODE_DETACHED == true ]]; then
     --launch-detached "$@"
     return 0
   fi
@@ -1188,12 +1188,12 @@ APPLESCRIPT
   --launch-code-tool "$@"
 }
 
-# global options (before BRANCH/CMD): --base REF, --detach
-while [[ ${1-} == --base || ${1-} == --base=* || ${1-} == --detach ]]; do
+# global options (before BRANCH/CMD): --base REF, --detached
+while [[ ${1-} == --base || ${1-} == --base=* || ${1-} == --detached ]]; do
   case $1 in
     --base=*) WTCODE_BASE_REF=${1#--base=}; shift ;;
     --base)   WTCODE_BASE_REF=${2:?--base needs a ref}; shift 2 ;;
-    --detach) WTCODE_DETACH=true; shift ;;
+    --detached) WTCODE_DETACHED=true; shift ;;
   esac
 done
 
