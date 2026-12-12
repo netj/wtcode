@@ -35,6 +35,10 @@ Version is defined in two places — keep them in sync:
 - `wtcode.sh`: `WTCODE_VERSION=X.Y.Z`
 - `pyproject.toml`: `version = "X.Y.Z"`
 
+Only bump the version on `main`, as its own `Bump version to X.Y.Z` commit when
+cutting a release. Never bump it in a PR: the number is decided at release time,
+when we know what ships together (a PR's bump goes stale or collides).
+
 ## Testing
 
 Automated tests cover branch→worktree resolution and the colon-prefix/suffix
