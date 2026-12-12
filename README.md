@@ -31,7 +31,7 @@ uvx wtcode
 
 ```sh
 git clone https://github.com/netj/wtcode.git
-ln -s "$PWD/wtcode/wtcode.sh" /usr/local/bin/wtcode
+ln -s "$PWD/wtcode.sh" /usr/local/bin/wtcode
 ```
 
 ## Usage
