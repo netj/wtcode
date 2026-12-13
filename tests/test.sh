@@ -663,6 +663,64 @@ test_trust_flags_not_overwritten_if_entry_exists() {
     "an existing project entry must not be touched, even if incomplete"
 }
 
+# --mode FILE -- its permissions, e.g. -rw-------
+--mode() { ls -l "$1" | cut -c1-10; }
+
+test_trust_keeps_symlinked_claude_json_and_its_mode() {
+  local dir=$1
+  # a dotfiles setup, through a chain of relative links
+  mkdir "$dir/dotfiles"
+  echo '{"keep":"me","projects":{}}' >"$dir/dotfiles/claude.json"
+  chmod 600 "$dir/dotfiles/claude.json"
+  ln -s claude.json "$dir/dotfiles/link"
+  ln -s dotfiles/link "$HOME/.claude.json"
+
+  local bin; bin=$(--fake-claude-bin)
+  PATH="$bin:$PATH" "$WTCODE" newbranch claude >/dev/null 2>&1
+  rm -rf "$bin"
+
+  assert_eq dotfiles/link "$(readlink "$HOME/.claude.json")" "~/.claude.json stays a symlink" || return 1
+  assert_eq claude.json "$(readlink "$dir/dotfiles/link")" "the link it points to stays too" || return 1
+  assert_eq "me true" "$(jq -r --arg p "$GIT_WORKTREE_ROOT/newbranch" \
+    '"\(.keep) \(.projects[$p].hasTrustDialogAccepted)"' "$dir/dotfiles/claude.json")" \
+    "the target is updated" || return 1
+  assert_eq -rw------- "$(--mode "$dir/dotfiles/claude.json")" "mode is kept" || return 1
+  assert_eq "claude.json link" "$(echo $(ls -A "$dir/dotfiles"))" "no temp file or lock left"
+}
+
+test_trust_from_parallel_launches_is_not_lost() {
+  local dir=$1 i n=8
+  # big enough that the launches' read-modify-writes overlap
+  jq -n '{projects: ([range(300) | {key: "/p/\(.)", value: {x: ("x" * 500)}}] | from_entries)}' \
+    >"$HOME/.claude.json"
+  for ((i = 1; i <= n; i++)); do "$WTCODE" ":b$i" true >/dev/null 2>&1; done
+
+  local bin; bin=$(--fake-claude-bin)
+  for ((i = 1; i <= n; i++)); do PATH="$bin:$PATH" "$WTCODE" "b$i" claude >/dev/null 2>&1 & done
+  wait
+  rm -rf "$bin"
+
+  for ((i = 1; i <= n; i++)); do
+    assert_eq true "$(jq --arg p "$GIT_WORKTREE_ROOT/b$i" '.projects[$p].hasTrustDialogAccepted' "$HOME/.claude.json")" \
+      "b$i should be trusted" || return 1
+  done
+  assert_eq $((300 + n)) "$(jq '.projects | length' "$HOME/.claude.json")" "other entries are kept"
+}
+
+test_trust_leaves_an_unparsable_claude_json_alone() {
+  local dir=$1 out
+  echo '{"projects":' >"$HOME/.claude.json"
+
+  local bin; bin=$(--fake-claude-bin)
+  out=$(PATH="$bin:$PATH" "$WTCODE" newbranch claude 2>&1)
+  rm -rf "$bin"
+
+  assert_eq '{"projects":' "$(cat "$HOME/.claude.json")" "file is untouched" || return 1
+  assert_contains "$out" "could not update" "says so" || return 1
+  assert_contains "$out" "$GIT_WORKTREE_ROOT/newbranch" "claude still launches" || return 1
+  assert_eq "" "$(ls -A "$HOME" | grep wtcode)" "no temp file or lock left"
+}
+
 test_no_provisioning_for_non_claude_tools() {
   local dir=$1
   mkdir -p "$dir/.claude"
@@ -868,6 +926,9 @@ ALL_TESTS=(
   test_no_provisioning_for_non_claude_tools
   test_provisions_trust_flags_in_claude_json
   test_trust_flags_not_overwritten_if_entry_exists
+  test_trust_keeps_symlinked_claude_json_and_its_mode
+  test_trust_from_parallel_launches_is_not_lost
+  test_trust_leaves_an_unparsable_claude_json_alone
   test_detached_inside_tmux_starts_an_unselected_window
   test_detached_window_survives_the_tool_being_interrupted
   test_detached_outside_tmux_collects_into_one_session
