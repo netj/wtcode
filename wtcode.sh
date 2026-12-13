@@ -867,7 +867,9 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
 --launch-script() {
   local script
   script=$(git rev-parse --absolute-git-dir) || return 1
-  script+=/wtcode-launch-$(date +%Y%m%d-%H%M%S)-$$.sh   # (pid: parallel launches in the same second)
+  # (content hash: parallel launches in the same second get their own,
+  #  unless they would hold the same thing anyway)
+  script+=/wtcode-launch-$(date +%Y%m%d-%H%M%S)-$(printf '%s\n' "$@" | git hash-object --stdin | cut -c1-7).sh
   (umask 077; printf '%s\n' '#!/usr/bin/env bash' "$@" > "$script") || return 1
   echo "$script"
 }

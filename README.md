@@ -86,7 +86,7 @@ WTCODE_TOOL=cursor wtcode feature  # use cursor as default tool
 1. **Select/specify a branch** -- pass as argument or pick interactively with fzf
 2. **Create or switch to the worktree** -- worktrees are organized under `$GIT_WORKTREE_ROOT` (defaults to `../<repo>.worktrees/`)
 3. **Provision Claude Code, if that's what you're launching** -- when the resolved tool is `claude`, the worktree is auto-trusted (skips the "do you trust this folder" dialog) and `.claude/settings.json` / `.claude/settings.local.json` are symlinked in from the main repo if not already present -- never for other tools, never clobbering a file that's already there
-4. **Launch the tool** -- runs the specified command (or smart default) inside the worktree. A command too long or not safe to type into a shell, such as `wtcode foo claude "$(cat brief.md)"`, is saved as a script, `wtcode-launch-<timestamp>-<pid>.sh`, and that's sourced instead. Scripts are kept in the worktree's git dir (`git rev-parse --git-dir`), so they can be rerun from shell history. A linked worktree's scripts go away with `git worktree remove`; the main checkout's pile up in `.git/` until you delete them
+4. **Launch the tool** -- runs the specified command (or smart default) inside the worktree. A command too long or not safe to type into a shell, such as `wtcode foo claude "$(cat brief.md)"`, is saved as a script, `wtcode-launch-<timestamp>-<hash>.sh`, and that's sourced instead. Scripts are kept in the worktree's git dir (`git rev-parse --git-dir`), so they can be rerun from shell history. A linked worktree's scripts go away with `git worktree remove`; the main checkout's pile up in `.git/` until you delete them
 
 ## Dependencies
 
