@@ -783,26 +783,71 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
 }
 
 ###############################################################################
+## --trust-claude-project -- add a worktree to Claude Code's ~/.claude.json
+###############################################################################
+# --trust-claude-project DIR -- mark DIR as trusted in ~/.claude.json, unless it
+# has an entry there already. Newer Claude Code versions also gate a separate
+# "pre-approves N tool permissions" onboarding screen (shown when
+# .claude/settings.local.json grants auto-approve rules) that
+# hasTrustDialogAccepted alone doesn't suppress -- hasCompletedProjectOnboarding
+# is needed too.
+#
+# The new content is renamed into place, so no one reads a half-written file. It
+# is written over a `cp -p` of the original to keep its mode, next to wherever a
+# symlinked ~/.claude.json points, so the link stays a link.
+#
+# wtcode instances take turns (mkdir is the lock; macOS has no flock), so that
+# parallel launches don't drop each other's entries. Still unprotected: claude
+# doesn't take this lock, so what it writes between our read and our rename is
+# lost.
+--trust-claude-project() (   # (a subshell, for its variables and trap)
+  export worktree_path=$1
+  file=$HOME/.claude.json
+  while [[ -L $file ]]; do
+    link=$(readlink "$file")
+    [[ $link == /* ]] || link=$(dirname "$file")/$link
+    file=$link
+  done
+  has_entry='.projects[env.worktree_path]'
+  if jq -e "$has_entry" "$file" &>/dev/null; then return 0; fi
+
+  # (else every mkdir fails below, as if the lock were held)
+  if [[ ! -w $(dirname "$file") ]]; then
+    --msg "not pre-trusting this worktree for claude: cannot write next to $file"
+    return 0
+  fi
+
+  lock=$file.wtcode.lock tries=0
+  until mkdir "$lock" 2>/dev/null; do
+    if (( ++tries > 100 )); then   # ~10s
+      --msg "not pre-trusting this worktree for claude: could not lock $lock (remove it if no other wtcode is running)"
+      return 0
+    fi
+    sleep 0.1
+  done
+  tmp=$file.wtcode.tmp
+  trap 'rm -f "$tmp"; rmdir "$lock"' EXIT
+
+  if jq -e "$has_entry" "$file" &>/dev/null; then return 0; fi   # added meanwhile
+  # -s: jq succeeds with no output on an empty file, e.g. one being rewritten
+  cp -p "$file" "$tmp" &&
+    jq '.projects[env.worktree_path] = {hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true}' \
+      "$file" >"$tmp" &&
+    [[ -s $tmp ]] &&
+    mv -f "$tmp" "$file" ||
+    --msg "not pre-trusting this worktree for claude: could not update $file"
+)
+
+###############################################################################
 ## --provision-claude-settings -- Claude Code setup, only when launching claude
 ###############################################################################
 # Everything Claude-Code-specific lives here so it runs once, synchronously,
 # before dispatch -- regardless of tmux mode -- and only when the resolved
 # tool is actually `claude`. See the call site in --launch-code-tool.
 --provision-claude-settings() {
-  # auto-trust this worktree in Claude Code's global config. Newer Claude
-  # Code versions also gate a separate "pre-approves N tool permissions"
-  # onboarding screen (shown when .claude/settings.local.json grants
-  # auto-approve rules) that hasTrustDialogAccepted alone doesn't suppress --
-  # hasCompletedProjectOnboarding is needed too.
+  # auto-trust this worktree in Claude Code's global config
   if type jq &>/dev/null && [[ -f ~/.claude.json ]]; then
-    (
-      export worktree_path="$PWD"
-      jq -e '.projects[env.worktree_path]' ~/.claude.json &>/dev/null || {
-        jq '.projects[env.worktree_path] = ({} | .hasTrustDialogAccepted = true | .hasCompletedProjectOnboarding = true)' \
-          ~/.claude.json >~/.claude.json.wtcode.$$
-        mv -f ~/.claude.json.wtcode.$$ ~/.claude.json
-      }
-    )
+    --trust-claude-project "$PWD"
   fi
 
   # symlink project-local settings from the main worktree, if not already
