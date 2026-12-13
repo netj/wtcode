@@ -39,9 +39,22 @@ fi
 ${WTCODE_DEBUG:+set -x}
 
 --msg() { echo "wtcode: $*" >&2; }
+# @q ARG... -- the args as POSIX shell words, for typing into any shell or
+# writing into a script: plain words stay bare, anything else is put in
+# single quotes (a ' inside as '\''), so newlines, tabs, $, !, etc. are taken
+# literally. (bare words have none of: whitespace, quotes, globs, a leading
+# ~ = %, or anything else zsh/fish treat specially). sed, not ${a//\'/...}:
+# bash 3.2 takes seconds on a long arg that way, and mangles \x01 bytes
 @q() {
-  local quoted=$({ set +x; } 2>/dev/null; exec 2>&1; PS4=; set -x; : "$@")
-  echo "${quoted:2}"  # lstrip the ': ' prefix to get the compact bash-quoted form
+  local a out=()
+  for a; do
+    if [[ $a =~ ^[A-Za-z0-9_./:@+,-][A-Za-z0-9_./:@+,=-]*$ ]]; then out+=("$a")
+    else
+      a=$(printf '%s.' "$a" | LC_ALL=C sed "s/'/'\\\\''/g")   # (. keeps trailing newlines)
+      out+=("'${a%.}'")
+    fi
+  done
+  printf '%s\n' "${out[*]-}"
 }
 --sanitize-branch-name() {
   printf '%s' "$1" |
