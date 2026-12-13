@@ -721,6 +721,22 @@ test_trust_leaves_an_unparsable_claude_json_alone() {
   assert_eq "" "$(ls -A "$HOME" | grep wtcode)" "no temp file or lock left"
 }
 
+test_trust_gives_up_at_once_in_a_read_only_dir() {
+  local dir=$1 out
+  mkdir "$dir/ro"
+  echo '{"projects":{}}' >"$dir/ro/claude.json"
+  ln -s ro/claude.json "$HOME/.claude.json"
+  chmod 500 "$dir/ro"
+
+  local bin; bin=$(--fake-claude-bin)
+  out=$(PATH="$bin:$PATH" "$WTCODE" newbranch claude 2>&1)
+  rm -rf "$bin"
+  chmod 700 "$dir/ro"
+
+  assert_contains "$out" "cannot write next to" "says why, not that it is locked" || return 1
+  assert_contains "$out" "$GIT_WORKTREE_ROOT/newbranch" "claude still launches"
+}
+
 test_no_provisioning_for_non_claude_tools() {
   local dir=$1
   mkdir -p "$dir/.claude"
@@ -929,6 +945,7 @@ ALL_TESTS=(
   test_trust_keeps_symlinked_claude_json_and_its_mode
   test_trust_from_parallel_launches_is_not_lost
   test_trust_leaves_an_unparsable_claude_json_alone
+  test_trust_gives_up_at_once_in_a_read_only_dir
   test_detached_inside_tmux_starts_an_unselected_window
   test_detached_window_survives_the_tool_being_interrupted
   test_detached_outside_tmux_collects_into_one_session

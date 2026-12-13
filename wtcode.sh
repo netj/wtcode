@@ -795,6 +795,12 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
   has_entry='.projects[env.worktree_path]'
   if jq -e "$has_entry" "$file" &>/dev/null; then return 0; fi
 
+  # (else every mkdir fails below, as if the lock were held)
+  if [[ ! -w $(dirname "$file") ]]; then
+    --msg "not pre-trusting this worktree for claude: cannot write next to $file"
+    return 0
+  fi
+
   lock=$file.wtcode.lock tries=0
   until mkdir "$lock" 2>/dev/null; do
     if (( ++tries > 100 )); then   # ~10s
