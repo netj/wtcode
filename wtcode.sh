@@ -867,10 +867,9 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
 --launch-script() {
   local script
   script=$(git rev-parse --absolute-git-dir) || return 1
-  script+=/wtcode-launch-$(date +%Y%m%d-%H%M%S)
-  [[ ! -e $script.sh ]] || script+=-$$   # another launch in the same second
-  (umask 077; printf '%s\n' '#!/usr/bin/env bash' "$@" > "$script.sh") || return 1
-  echo "$script.sh"
+  script+=/wtcode-launch-$(date +%Y%m%d-%H%M%S)-$$.sh   # (pid: parallel launches in the same second)
+  (umask 077; printf '%s\n' '#!/usr/bin/env bash' "$@" > "$script") || return 1
+  echo "$script"
 }
 
 # --typeable-command CMD... -- CMD quoted, or a line sourcing a script of it
