@@ -75,8 +75,8 @@ WTCODE_VERSION=0.8.0
   cat <<USAGE
 wtcode $WTCODE_VERSION -- launch a code tool in a git worktree
 
-Usage: wtcode [--base REF] [--detached] [--split[=v|h]] [BRANCH] [CMD [CMD-ARGS...]]
-       wtcode [--base REF] [--detached] [--split[=v|h]] --exec CMD [CMD-ARGS...]
+Usage: wtcode [--base REF] [--detached] [--window | --split[=v|h]] [BRANCH] [CMD [CMD-ARGS...]]
+       wtcode [--base REF] [--detached] [--window | --split[=v|h]] --exec CMD [CMD-ARGS...]
 
   BRANCH     Git branch or worktree name to switch to.
              Any other text is slugified into a new branch name; tags and
@@ -96,12 +96,15 @@ Usage: wtcode [--base REF] [--detached] [--split[=v|h]] [BRANCH] [CMD [CMD-ARGS.
   --detached Start CMD in the background and return right away, leaving the
              current pane/window alone (same as WTCODE_DETACHED=true), e.g. for
              a coding agent spinning off a sub-task into its own worktree.
-             Inside tmux, runs in a new window of the current session that
-             isn't selected (with --split, a new pane: see below).
+             Inside tmux, runs in a new window right after the current one,
+             without switching to it (with --split, a new pane: see below).
              In Terminal.app (macOS), opens a new window behind the current
              one. Anywhere else, wtcode refuses to run.
              Overrides WTCODE_TMUX_MODE/WTCODE_TERMINAL_MODE, except for
              WTCODE_TMUX_MODE=split-window.
+
+  --window   Inside tmux, launch in a new window, right after the current one,
+             and switch to it (same as WTCODE_TMUX_MODE=new-window).
 
   --split[=v|h]
              Inside tmux, launch in a new pane taking half the window (same as
@@ -139,7 +142,7 @@ Environment variables:
                            send-keys    - send command to current pane (default in tmux,
                                           unless run by a known AI coding agent -- see below)
                            split-window - create split pane with send-keys (see --split)
-                           new-window   - create new window with send-keys
+                           new-window   - create new window with send-keys (see --window)
                            exec         - exec the tool directly (opt out of send-keys)
   WTCODE_TERMINAL_MODE   Outside tmux, control how the tool is launched:
                            send-keys    - reuse the current tab/window via AppleScript
@@ -1111,7 +1114,7 @@ APPLESCRIPT
 # Typed, as `cd WORKTREE && CMD`, so it lands in that shell's history, and
 # the shell is still there when the tool exits. Where it's typed, by
 # WTCODE_TMUX_MODE: the caller's pane (send-keys), a new pane (split-window)
-# or window (new-window). With --detached, a new pane or window that isn't
+# or window (new-window), right after the caller's. With --detached, a new pane or window that isn't
 # selected: a window unless split-window. Everything is targeted from the
 # caller's pane: left to itself, tmux picks the active pane of the session's
 # current window, which may be one the user is working in.
@@ -1122,7 +1125,7 @@ APPLESCRIPT
 # would keep shrinking it, until tmux has no space for a new pane. When even
 # that no longer fits, a new window it is.
 --tmux-launch() {
-  local mode=$WTCODE_TMUX_MODE d= cmd pane=${TMUX_PANE-} session out side zoom= kind
+  local mode=$WTCODE_TMUX_MODE d= cmd pane=${TMUX_PANE-} window out side zoom= kind
   if [[ $WTCODE_DETACHED == true ]]; then
     d=-d
     [[ $mode == split-window ]] || mode=new-window
@@ -1151,8 +1154,9 @@ APPLESCRIPT
     fi
   fi
   if [[ $mode == new-window ]]; then
-    session=$(tmux display -p ${pane:+-t "$pane"} '#{session_id}') &&
-    out=$(tmux new-window $d -t "$session:" -c "$PWD" -n "$(basename "$PWD")" -P -F "$fmt") || exit
+    # (with the session: a window can be linked into more than one)
+    window=$(tmux display -p ${pane:+-t "$pane"} '#{session_id}:#{window_id}') &&
+    out=$(tmux new-window -a $d -t "$window" -c "$PWD" -n "$(basename "$PWD")" -P -F "$fmt") || exit
     kind=window
   fi
   [[ -z ${out-} ]] || pane=${out##* }
@@ -1264,12 +1268,13 @@ APPLESCRIPT
   --launch-code-tool "$@"
 }
 
-# global options (before BRANCH/CMD): --base REF, --detached, --split[=v|h]
-while [[ ${1-} == --base || ${1-} == --base=* || ${1-} == --detached || ${1-} == --split || ${1-} == --split=* ]]; do
+# global options (before BRANCH/CMD): --base REF, --detached, --window, --split[=v|h]
+while [[ ${1-} == --base || ${1-} == --base=* || ${1-} == --detached || ${1-} == --window || ${1-} == --split || ${1-} == --split=* ]]; do
   case $1 in
     --base=*) WTCODE_BASE_REF=${1#--base=}; shift ;;
     --base)   WTCODE_BASE_REF=${2:?--base needs a ref}; shift 2 ;;
     --detached) WTCODE_DETACHED=true; shift ;;
+    --window)   WTCODE_TMUX_MODE=new-window; shift ;;
     --split)    WTCODE_TMUX_MODE=split-window; shift ;;
     --split=v|--split=h) WTCODE_TMUX_MODE=split-window WTCODE_SPLIT=${1#--split=}; shift ;;
     --split=*)  --msg "${1%%=*} takes v or h, not: ${1#*=}"; exit 1 ;;
