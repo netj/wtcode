@@ -1140,11 +1140,14 @@ APPLESCRIPT
     # what the caller sees as it was, as optmux does: -Z zooms on the caller's
     # pane, if it was zoomed or alone (-Z zooms a window either way)
     [[ -z $d || $(tmux display -p ${pane:+-t "$pane"} '#{||:#{window_zoomed_flag},#{==:#{window_panes},1}}') != 1 ]] || zoom=-Z
-    if out=$(tmux split-window $d $zoom -f "${side[@]}" ${pane:+-t "$pane"} -c "$PWD" -P -F "$fmt" 2>/dev/null); then
+    if out=$(tmux split-window $d $zoom -f "${side[@]}" ${pane:+-t "$pane"} -c "$PWD" -P -F "$fmt" 2>&1); then
       kind=pane
-    else
+    elif [[ $out == *"no space"* ]]; then
       --msg "no room for a new pane in this window, so a new window instead"
       mode=new-window
+    else
+      --msg "$out"
+      exit 1
     fi
   fi
   if [[ $mode == new-window ]]; then

@@ -942,7 +942,11 @@ test_split_spans_the_window_edge_and_always_fits() {
   out=$(for n in 5 6 7 8; do "$WTCODE" --split ":n$n" "$dir/bin/tool" 2>&1 || echo FAILED; done)
   assert_contains "$out" "so a new window instead" "a full window gives way to a new one" || return 1
   [[ $out != *FAILED* ]] || { echo "  $(red FAIL): a launch failed: $out" >&2; return 1; }
-  assert_eq "9" "$(tmux list-panes -s -t narrow | wc -l | tr -d ' ')" "every launch got a pane or window"
+  assert_eq "9" "$(tmux list-panes -s -t narrow | wc -l | tr -d ' ')" "every launch got a pane or window" || return 1
+  # any other failure is shown, not turned into a window
+  out=$(TMUX_PANE=%999 "$WTCODE" --split :stale "$dir/bin/tool" 2>&1) && { echo "  $(red FAIL): a bad pane should fail" >&2; return 1; }
+  assert_contains "$out" "can't find pane" "tmux's own error" || return 1
+  assert_eq "9" "$(tmux list-panes -s -t narrow | wc -l | tr -d ' ')" "and no window instead"
 }
 
 # what the caller sees stays as it was: a zoomed or lone pane is zoomed after
