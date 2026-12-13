@@ -44,15 +44,17 @@ ${WTCODE_DEBUG:+set -x}
 # anything else is single-quoted by bash's own `alias` printing, which does
 # '...' with '\'' the same in bash 3.2 through 5 (unlike set -x, ${a@Q} and
 # printf %q, which use $'..' in bash 5). newlines, tabs, $, !, etc. are then
-# taken literally by bash, zsh and sh/dash. (bare words have none of:
-# whitespace, quotes, globs, a leading ~ = %, or anything else zsh/fish treat
-# specially)
+# taken literally by bash, zsh and sh/dash.
 @q() {
   local a q out=()
   for a; do
-    if [[ $a =~ ^[A-Za-z0-9_./:@+,-][A-Za-z0-9_./:@+,=-]*$ ]]; then out+=("$a")
-    else alias q="$a"; q=$(alias q); out+=("${q#*=}")
-    fi
+    case $a in
+      '')     ;;  # empty: left bare it would vanish, so it must be ''
+      =*)     ;;  # leading =: zsh expands bare =foo to foo's path
+      *[!A-Za-z0-9_./:@+,=-]*) ;;  # whitespace, quotes, $, !, globs, ~, etc.
+      *)      out+=("$a"); continue ;;  # plain word: bare
+    esac
+    alias q="$a"; q=$(alias q); out+=("${q#*=}")
   done
   unalias q 2>/dev/null
   printf '%s\n' "${out[*]-}"
