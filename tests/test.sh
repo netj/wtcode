@@ -1001,6 +1001,22 @@ test_tmux_modes_target_the_callers_pane() {
   assert_eq "mine" "$(tmux display -p -t "$(<"$dir/pane.new-window")" '#{session_name}')" "new-window opens in the caller's session"
 }
 
+# --window: selected, and next to the caller's window rather than at the end
+test_new_window_opens_right_after_the_callers() {
+  local dir=$1
+  --private-tmux "$dir"
+  tmux new-session -d -s mine -n first -x 120 -y 40
+  export TMUX="$(tmux display -p -t mine '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p -t mine '#{pane_id}')
+  tmux new-window -d -t mine: -n last
+  mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"
+  "$WTCODE" --window :near "$dir/bin/tool" >/dev/null 2>&1 || return 1
+  --wait-for "$dir/ran" || return 1
+  assert_eq "$GIT_WORKTREE_ROOT/near" "$(sed -n 1p "$dir/ran")" "ran in the new worktree" || return 1
+  assert_eq "first near* last" "$(tmux list-windows -t mine -F '#{window_name}#{?window_active,*,}' | xargs)" "right after the caller's, and selected" || return 1
+  "$WTCODE" --detached :behind "$dir/bin/tool" >/dev/null 2>&1 || return 1
+  assert_eq "first behind near* last" "$(tmux list-windows -t mine -F '#{window_name}#{?window_active,*,}' | xargs)" "detached: after the caller's too, not selected"
+}
+
 test_detached_window_survives_the_tool_being_interrupted() {
   local dir=$1 pane
   --private-tmux "$dir"
@@ -1137,6 +1153,7 @@ ALL_TESTS=(
   test_detached_inside_tmux_starts_an_unselected_window
   test_detached_window_survives_the_tool_being_interrupted
   test_tmux_modes_target_the_callers_pane
+  test_new_window_opens_right_after_the_callers
   test_detached_split_opens_an_unselected_pane
   test_split_spans_the_window_edge_and_always_fits
   test_detached_split_keeps_a_zoomed_pane_zoomed
