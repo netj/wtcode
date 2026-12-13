@@ -26,6 +26,7 @@ shopt -s extglob
 # where the picker remembers its last state; set to empty to disable
 : ${WTCODE_STATE_FILE=${XDG_STATE_HOME:-$HOME/.local/state}/wtcode/state}
 : ${WTCODE_DETACHED:=false}       # start the tool in the background (also: --detached)
+: ${WTCODE_SPLIT:=v}              # a split-window pane: v (top, full width) or h (right, full height)
 if --running-under-coding-agent; then
   : ${WTCODE_TMUX_MODE:=exec}
   : ${WTCODE_TERMINAL_MODE:=exec}
@@ -74,8 +75,8 @@ WTCODE_VERSION=0.7.1
   cat <<USAGE
 wtcode $WTCODE_VERSION -- launch a code tool in a git worktree
 
-Usage: wtcode [--base REF] [--detached] [--split] [BRANCH] [CMD [CMD-ARGS...]]
-       wtcode [--base REF] [--detached] [--split] --exec CMD [CMD-ARGS...]
+Usage: wtcode [--base REF] [--detached] [--split[=v|h]] [BRANCH] [CMD [CMD-ARGS...]]
+       wtcode [--base REF] [--detached] [--split[=v|h]] --exec CMD [CMD-ARGS...]
 
   BRANCH     Git branch or worktree name to switch to.
              Any other text is slugified into a new branch name; tags and
@@ -102,11 +103,12 @@ Usage: wtcode [--base REF] [--detached] [--split] [BRANCH] [CMD [CMD-ARGS...]]
              Overrides WTCODE_TMUX_MODE/WTCODE_TERMINAL_MODE, except for
              WTCODE_TMUX_MODE=split-window.
 
-  --split    Inside tmux, launch in a new pane (same as
-             WTCODE_TMUX_MODE=split-window), across the window's full height
-             on the right in a window 120+ columns wide, else its full width
-             at the top, taking half of it. With --detached, the current pane
-             stays selected.
+  --split[=v|h]
+             Inside tmux, launch in a new pane taking half the window (same as
+             WTCODE_TMUX_MODE=split-window WTCODE_SPLIT=v|h): v (default), its
+             full width at the top; h, its full height on the right. With
+             --detached, the current pane stays selected, and zoomed if it was
+             (or was the only one in its window, so nothing on screen changes).
 
 Interactive picker keys (when BRANCH is omitted):
   ctrl-s     scope: all, worktree, local, remote (all and worktree also show and
@@ -157,6 +159,9 @@ Environment variables:
                          An agent that wants the tool in its own window, without
                          waiting for it, should use --detached instead.
   WTCODE_DETACHED        Set to true to always run --detached
+  WTCODE_SPLIT           Where WTCODE_TMUX_MODE=split-window opens its pane:
+                           v - across the window's full width, at the top (default)
+                           h - across the window's full height, on the right
   WTCODE_DEBUG           Enable debug tracing when set
   GIT_WORKTREE_ROOT      Override the directory where worktrees are created
 
@@ -1112,12 +1117,12 @@ APPLESCRIPT
 # current window, which may be one the user is working in.
 #
 # A new pane is split across the window's whole edge (split-window -f) and
-# takes half of it, like tmux-pain-control's \ in a wide window and optmux's -
-# otherwise: splitting the caller's pane alone would keep shrinking it, until
-# tmux has no space for a new pane. When even that no longer fits, a new
-# window it is.
+# takes half of it, at the top (WTCODE_SPLIT=v, like optmux's -) or on the
+# right (h, like tmux-pain-control's \): splitting the caller's pane alone
+# would keep shrinking it, until tmux has no space for a new pane. When even
+# that no longer fits, a new window it is.
 --tmux-launch() {
-  local mode=$WTCODE_TMUX_MODE d= cmd pane=${TMUX_PANE-} session out side kind
+  local mode=$WTCODE_TMUX_MODE d= cmd pane=${TMUX_PANE-} session out side zoom= kind
   if [[ $WTCODE_DETACHED == true ]]; then
     d=-d
     [[ $mode == split-window ]] || mode=new-window
@@ -1126,9 +1131,16 @@ APPLESCRIPT
   cmd="cd $(@q "$PWD") && $cmd"
   local fmt='#{session_name}:#{window_index} #{pane_id}'
   if [[ $mode == split-window ]]; then
-    side=(-v -b)   # above, so the caller's pane keeps its bottom edge
-    (( $(tmux display -p ${pane:+-t "$pane"} '#{window_width}') < 120 )) || side=(-h)
-    if out=$(tmux split-window $d -f "${side[@]}" ${pane:+-t "$pane"} -c "$PWD" -P -F "$fmt" 2>/dev/null); then
+    case $WTCODE_SPLIT in
+      h) side=(-h) ;;
+      v) side=(-v -b) ;;   # above, so the caller's pane keeps its bottom edge
+      *) --msg "unknown WTCODE_SPLIT: $WTCODE_SPLIT (expected: v, h); using v"; side=(-v -b) ;;
+    esac
+    # a split unzooms the window, or halves a lone pane. when detached, keep
+    # what the caller sees as it was, as optmux does: -Z zooms on the caller's
+    # pane, if it was zoomed or alone (-Z zooms a window either way)
+    [[ -z $d || $(tmux display -p ${pane:+-t "$pane"} '#{||:#{window_zoomed_flag},#{==:#{window_panes},1}}') != 1 ]] || zoom=-Z
+    if out=$(tmux split-window $d $zoom -f "${side[@]}" ${pane:+-t "$pane"} -c "$PWD" -P -F "$fmt" 2>/dev/null); then
       kind=pane
     else
       --msg "no room for a new pane in this window, so a new window instead"
@@ -1249,13 +1261,15 @@ APPLESCRIPT
   --launch-code-tool "$@"
 }
 
-# global options (before BRANCH/CMD): --base REF, --detached, --split
-while [[ ${1-} == --base || ${1-} == --base=* || ${1-} == --detached || ${1-} == --split ]]; do
+# global options (before BRANCH/CMD): --base REF, --detached, --split[=v|h]
+while [[ ${1-} == --base || ${1-} == --base=* || ${1-} == --detached || ${1-} == --split || ${1-} == --split=* ]]; do
   case $1 in
     --base=*) WTCODE_BASE_REF=${1#--base=}; shift ;;
     --base)   WTCODE_BASE_REF=${2:?--base needs a ref}; shift 2 ;;
     --detached) WTCODE_DETACHED=true; shift ;;
     --split)    WTCODE_TMUX_MODE=split-window; shift ;;
+    --split=v|--split=h) WTCODE_TMUX_MODE=split-window WTCODE_SPLIT=${1#--split=}; shift ;;
+    --split=*)  --msg "${1%%=*} takes v or h, not: ${1#*=}"; exit 1 ;;
   esac
 done
 
