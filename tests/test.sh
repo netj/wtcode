@@ -833,6 +833,50 @@ test_no_provisioning_for_non_claude_tools() {
   chmod +x "$1"
 }
 
+# the modes that type the command: a brief with all that typing would garble
+# (tabs, newlines, !word) and far too long for the tty must arrive intact
+test_typed_modes_deliver_a_long_multiline_arg() {
+  local dir=$1 mode i
+  --private-tmux "$dir"; export SHELL=/bin/bash
+  mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"
+  for mode in send-keys new-window split-window; do
+    for i in 3 600; do   # short enough to type but unsafe; and over tmux's ~16KB as well
+      rm -f "$dir/ran"
+      perl -e 'print qq(- it\x27s "quoted" \$HOME !bang\ttab 한글\n) x shift' $i > "$dir/brief.md"
+      assert_eq "$i" "$(grep -c '!bang' "$dir/brief.md")" "(the brief itself)" || return 1
+      printf 'WTCODE_TMUX_MODE=%s exec %q br-%s tool "$(cat %q)" 2>%q\n' "$mode" "$WTCODE" "$mode-$i" "$dir/brief.md" "$dir/err" > "$dir/go"
+      PATH="$dir/bin:$PATH" tmux new-session -d -s "$mode-$i" -c "$dir"
+      tmux send-keys -t "$mode-$i" "PATH=$dir/bin:\$PATH bash $dir/go" Enter
+      # (the window's own PATH needn't have the tool: the server's does, as started here)
+      --wait-for "$dir/ran" || { cat "$dir/err" >&2; return 1; }
+      perl -e 'select undef,undef,undef,0.2'
+      assert_eq "$GIT_WORKTREE_ROOT/br-$mode-$i
+$(<"$dir/brief.md")|" "$(<"$dir/ran")" "$mode, $i lines: intact, in the worktree" || return 1
+    done
+  done
+}
+
+test_launch_script_is_kept_for_rerun_and_goes_with_the_worktree() {
+  local dir=$1 wt=$GIT_WORKTREE_ROOT/again script
+  --private-tmux "$dir"; export SHELL=/bin/bash
+  mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"
+  printf 'WTCODE_TMUX_MODE=send-keys exec %q :again aliased $'"'two\\\\nlines'"'\n' "$WTCODE" > "$dir/go"
+  echo "alias aliased='$dir/bin/tool via-alias'" > "$dir/.bash_profile"   # ($HOME is $dir)
+  tmux new-session -d -s p -c "$dir"
+  tmux send-keys -t p "bash $dir/go" Enter
+  --wait-for "$dir/ran" || return 1
+  script=$(ls "$dir"/.git/worktrees/again/wtcode-launch-*.sh) || return 1
+  assert_eq "" "$(git -C "$wt" status --porcelain)" "invisible to git" || return 1
+  perl -e 'select undef,undef,undef,0.3'; rm "$dir/ran"
+  tmux send-keys -t p Up Enter
+  --wait-for "$dir/ran" || return 1
+  assert_eq "$wt
+via-alias|two
+lines|" "$(<"$dir/ran")" "up-arrow reruns the same command" || return 1
+  git worktree remove "$wt" || return 1
+  [[ ! -e $script ]] || { echo "  $(red FAIL): script outlived its worktree" >&2; return 1; }
+}
+
 test_detached_inside_tmux_starts_an_unselected_window() {
   local dir=$1 out long
   --private-tmux "$dir"
@@ -904,18 +948,17 @@ test_detached_in_terminal_app_opens_a_window() {
 tool 'a b'" "$(<"$dir/osascript.args")" "types the cd, then the command, as given" || return 1
   # what fits in characters but not in bytes goes in a script too
   TERM_PROGRAM=Apple_Terminal WTCODE_DETACHED_MODE=auto PATH="$dir/bin:$PATH" "$WTCODE" --detached :term3 tool "$(printf '한%.0s' {1..300})" >/dev/null 2>&1 || return 1
-  [[ $(sed -n 2p "$dir/osascript.args") == "bash "*wtcode-run.* ]] || { echo "  $(red FAIL): 900 bytes of Korean were typed in" >&2; return 1; }
-  # too long to type: a throwaway script runs it instead, args intact
+  [[ $(sed -n 2p "$dir/osascript.args") == ". "*/wtcode-launch-*.sh ]] || { echo "  $(red FAIL): 900 bytes of Korean were typed in" >&2; return 1; }
+  # too long to type: a script runs it instead, args intact
   long=$(printf 'word %.0s' {1..300})
   TERM_PROGRAM=Apple_Terminal WTCODE_DETACHED_MODE=auto PATH="$dir/bin:$PATH" "$WTCODE" --detached :term2 tool $'two\nlines' "$long" >/dev/null 2>&1 || return 1
   assert_eq "cd $GIT_WORKTREE_ROOT/term2" "$(sed -n 1p "$dir/osascript.args")" "still cds first" || return 1
   script=$(sed -n 2p "$dir/osascript.args")
-  [[ $script == "bash "*wtcode-run.* ]] || { echo "  $(red FAIL): expected a script to run, got: $script" >&2; return 1; }
-  script=${script#bash }
+  [[ $script == ". "*/wtcode-launch-*.sh ]] || { echo "  $(red FAIL): expected a script to run, got: $script" >&2; return 1; }
+  script=${script#. }
   (cd "$GIT_WORKTREE_ROOT/term2" && PATH="$dir/bin:$PATH" bash "$script")
   assert_eq "two
 lines|$long|" "$(sed -n '2,$p' "$dir/ran")" "the script runs the command, newlines included" || return 1
-  [[ ! -e $script ]] || { echo "  $(red FAIL): the script should remove itself" >&2; return 1; }
 }
 
 test_detached_falls_back_to_tmux_when_terminal_app_fails() {
@@ -1003,6 +1046,8 @@ ALL_TESTS=(
   test_trust_from_parallel_launches_is_not_lost
   test_trust_leaves_an_unparsable_claude_json_alone
   test_trust_gives_up_at_once_in_a_read_only_dir
+  test_typed_modes_deliver_a_long_multiline_arg
+  test_launch_script_is_kept_for_rerun_and_goes_with_the_worktree
   test_detached_inside_tmux_starts_an_unselected_window
   test_detached_window_survives_the_tool_being_interrupted
   test_detached_outside_tmux_collects_into_one_session
