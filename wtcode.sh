@@ -934,7 +934,8 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
   # written aside, then moved in: a shell still reading the old one (bash reads
   # scripts as it goes) or sourcing it right now never sees a half-written file
   tmp=$(mktemp "$script.XXXXXX") || return 1   # (mktemp makes it 0600)
-  printf '%s\n' '#!/usr/bin/env bash' "$@" > "$tmp" && mv -f "$tmp" "$script" || { rm -f "$tmp"; return 1; }
+  # (no #! line: it's only ever sourced, or run with an explicit $BASH)
+  printf '%s\n' "$@" > "$tmp" && mv -f "$tmp" "$script" || { rm -f "$tmp"; return 1; }
   echo "$script"
 }
 
