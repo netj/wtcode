@@ -910,12 +910,16 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
 # worktree's own git dir, so it's invisible to git and removed along with the
 # worktree (an untracked file would get committed, or block the removal)
 --launch-script() {
-  local script
+  local script tmp
   script=$(git rev-parse --absolute-git-dir) || return 1
   # named by a hash of its content: the same command reuses its script, so
-  # history holds one line per command, and different ones never collide
-  script+=/wtcode-launch-$(printf '%s\n' "$@" | git hash-object --stdin | cut -c1-7).sh
-  (umask 077; printf '%s\n' '#!/usr/bin/env bash' "$@" > "$script") || return 1
+  # history holds one line per command (12 digits: different ones won't collide
+  # even after years of them piling up in the main checkout's .git)
+  script+=/wtcode-launch-$(printf '%s\n' "$@" | git hash-object --stdin | cut -c1-12).sh
+  # written aside, then moved in: a shell still reading the old one (bash reads
+  # scripts as it goes) or sourcing it right now never sees a half-written file
+  tmp=$(mktemp "$script.XXXXXX") || return 1   # (mktemp makes it 0600)
+  printf '%s\n' '#!/usr/bin/env bash' "$@" > "$tmp" && mv -f "$tmp" "$script" || { rm -f "$tmp"; return 1; }
   echo "$script"
 }
 
