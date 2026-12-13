@@ -273,7 +273,11 @@ test_tag_argument_is_just_a_new_branch_name() {
 
 test_head_argument_is_refused() {
   local dir=$1
+  git remote add origin "$dir"
+  git update-ref refs/remotes/origin/main HEAD
+  git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
   "$WTCODE" HEAD true >/dev/null 2>&1 && return 1
+  "$WTCODE" origin/head true >/dev/null 2>&1 && return 1
   assert_eq "" "$(git for-each-ref refs/heads/head)" "no branch named head"
 }
 

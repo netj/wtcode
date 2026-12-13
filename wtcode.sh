@@ -686,8 +686,6 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
      ! { --ref-exists "refs/heads/$branch_name" || --ref-exists "refs/remotes/$branch_name"; }; then
     branch_name=$(--sanitize-branch-name "$branch_name")
     : ${branch_name:?branch name is empty after sanitization}
-    # a branch "head" makes HEAD ambiguous on case-insensitive filesystems
-    [[ $branch_name != head ]] || { --msg "not creating a branch named 'head'"; exit 1; }
   fi
 
   # check if branch_name refers to a remote branch (e.g., origin/feature-x)
@@ -700,6 +698,12 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
         break
       fi
     done
+  fi
+
+  # a new branch "head" makes HEAD ambiguous on case-insensitive filesystems
+  if [[ $branch_name == head ]] && ! --ref-exists refs/heads/head; then
+    --msg "not creating a branch named 'head'"
+    exit 1
   fi
 
   # if the branch is already checked out on a worktree, use that worktree
