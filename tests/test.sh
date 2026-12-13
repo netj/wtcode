@@ -19,13 +19,11 @@ unset WTCODE_DEBUG WTCODE_CMD WTCODE_TOOL GIT_WORKTREE_ROOT 2>/dev/null || true
 unset TMUX TMUX_PANE TERM_PROGRAM TERMINAL_EMULATOR 2>/dev/null || true
 export WTCODE_TERMINAL_MODE=exec WTCODE_TMUX_MODE=exec
 unset WTCODE_DETACHED 2>/dev/null || true
-# --detached outside tmux may script the terminal app into opening a window;
-# never that here (tests for it opt back in with a fake osascript)
-export WTCODE_DETACHED_MODE=tmux
-# --detached talks to tmux even outside it (a detached `wtcode` session on the
-# default server); point the default server at a throwaway socket dir, so
-# nothing here can reach the real one. tests that need tmux start their own
-# server there (see --private-tmux) and kill it after
+# (--detached only scripts Terminal.app with TERM_PROGRAM set, unset above; its
+# tests set it along with a fake osascript)
+# point the default tmux server at a throwaway socket dir, so nothing here can
+# reach the real one. tests that need tmux start their own server there (see
+# --private-tmux) and kill it after
 TMUX_TMPDIR=$(mktemp -d); export TMUX_TMPDIR
 trap 'tmux kill-server 2>/dev/null; rm -rf "$TMUX_TMPDIR"' EXIT
 # the picker remembers its last state on disk; tests must not touch the real
@@ -827,7 +825,7 @@ test_no_provisioning_for_non_claude_tools() {
 
 # --recording-tool PATH OUT [THEN] -- a tool that records to OUT where it
 # ran and what it got, then runs THEN. (detached tools are given by path:
-# wtcode passes on no environment, PATH included -- the window has its own)
+# the window has its own environment)
 --recording-tool() {
   printf '#!/usr/bin/env bash\n{ pwd; printf "%%s|" "$@"; echo; } > %q\n%s\n' "$2" "${3-}" > "$1"
   chmod +x "$1"
@@ -881,7 +879,8 @@ test_detached_inside_tmux_starts_an_unselected_window() {
   local dir=$1 out long
   --private-tmux "$dir"
   tmux new-session -d -s mine -x 120 -y 40
-  export TMUX="$(tmux display -p '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p '#{pane_id}')
+  tmux new-session -d -s other   # the most recent: tmux's own guess
+  export TMUX="$(tmux display -p -t mine '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p -t mine '#{pane_id}')
   mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"
   # a prompt far longer than a tty line buffer takes (MAX_CANON is 1024 on
   # macOS), and than a tmux command can carry (~16KB)
@@ -915,80 +914,65 @@ test_detached_window_survives_the_tool_being_interrupted() {
   assert_eq "$GIT_WORKTREE_ROOT/intr" "$(tmux display -p -t "$pane" '#{pane_current_path}')" "left on a shell in the worktree"
 }
 
-test_detached_outside_tmux_collects_into_one_session() {
-  local dir=$1 out
+test_detached_refuses_without_tmux_or_a_known_terminal() {
+  local dir=$1 out rc=0
   --private-tmux "$dir"
-  mkdir "$dir/bin"
-  --recording-tool "$dir/bin/tool1" "$dir/ran1"; --recording-tool "$dir/bin/tool2" "$dir/ran2"
-  out=$("$WTCODE" --detached :one "$dir/bin/tool1" 2>&1) || { echo "  $(red FAIL): $out" >&2; return 1; }
-  assert_contains "$out" "tmux attach -t wtcode-detached" "says how to see it" || return 1
-  WTCODE_DETACHED=true "$WTCODE" :two "$dir/bin/tool2" >/dev/null 2>&1 || return 1
-  --wait-for "$dir/ran1" && --wait-for "$dir/ran2" || return 1
-  assert_eq "$GIT_WORKTREE_ROOT/one" "$(sed -n 1p "$dir/ran1")" "first in its worktree" || return 1
-  assert_eq "$GIT_WORKTREE_ROOT/two" "$(sed -n 1p "$dir/ran2")" "second in its worktree" || return 1
-  assert_eq "one two" "$(tmux list-windows -t =wtcode-detached -F '#{window_name}' | tr '\n' ' ' | sed 's/ $//')" "both in one wtcode-detached session"
+  out=$("$WTCODE" --detached :nope true 2>&1) || rc=$?
+  [[ $rc -ne 0 ]] || { echo "  $(red FAIL): --detached should refuse" >&2; return 1; }
+  assert_contains "$out" "only works inside tmux or Terminal.app" "explains why" || return 1
+  rc=0; TERM_PROGRAM=ghostty WTCODE_DETACHED=true "$WTCODE" --exec true >/dev/null 2>&1 || rc=$?
+  [[ $rc -ne 0 ]] || { echo "  $(red FAIL): WTCODE_DETACHED with --exec should refuse too" >&2; return 1; }
+  assert_eq "" "$(ls "$GIT_WORKTREE_ROOT")" "no worktree created" || return 1
+  ! tmux ls &>/dev/null || { echo "  $(red FAIL): started a tmux server" >&2; return 1; }
 }
 
-# --fake-osascript DIR REPLY -- an osascript that records its args, one per
-# line, to DIR/osascript.args and answers REPLY, never touching a real app
+test_detached_keeps_the_callers_env_out() {
+  local dir=$1
+  --private-tmux "$dir"
+  tmux new-session -d -s mine
+  export TMUX="$(tmux display -p '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p '#{pane_id}')
+  mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran" "env > $dir/env.tmp; mv $dir/env.tmp $dir/env"
+  WTCODE_TEST_LEAK=1 "$WTCODE" --detached :in "$dir/bin/tool" >/dev/null 2>&1 || return 1
+  --wait-for "$dir/env" || return 1
+  assert_eq "" "$(grep WTCODE_TEST_LEAK "$dir/env")" "sees nothing of the caller's"
+}
+
+# --fake-osascript DIR RC -- an osascript that records its args, one per
+# line, to DIR/osascript.args and exits with RC, never touching a real app
 --fake-osascript() {
   mkdir -p "$1/bin"
-  printf '#!/usr/bin/env bash\ncat >/dev/null; shift; printf "%%s\\n" "$@" > %q; echo %q\n' "$1/osascript.args" "$2" > "$1/bin/osascript"
+  printf '#!/usr/bin/env bash\ncat >/dev/null; shift; printf "%%s\\n" "$@" > %q; exit %d\n' "$1/osascript.args" "$2" > "$1/bin/osascript"
   chmod +x "$1/bin/osascript"
 }
 
 test_detached_in_terminal_app_opens_a_window() {
   local dir=$1 out script long
-  --fake-osascript "$dir" OK
+  --fake-osascript "$dir" 0
   mkdir -p "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"
-  out=$(TERM_PROGRAM=Apple_Terminal WTCODE_DETACHED_MODE=auto PATH="$dir/bin:$PATH" "$WTCODE" --detached :term tool "a b" 2>&1) ||
+  out=$(TERM_PROGRAM=Apple_Terminal PATH="$dir/bin:$PATH" "$WTCODE" --detached :term tool "a b" 2>&1) ||
     { echo "  $(red FAIL): $out" >&2; return 1; }
   assert_contains "$out" "new Terminal window" "says where it went" || return 1
-  assert_eq "cd $GIT_WORKTREE_ROOT/term
-tool 'a b'" "$(<"$dir/osascript.args")" "types the cd, then the command, as given" || return 1
+  assert_eq "cd $GIT_WORKTREE_ROOT/term && tool 'a b'" "$(<"$dir/osascript.args")" "types the cd and the command, as given" || return 1
   # what fits in characters but not in bytes goes in a script too
-  TERM_PROGRAM=Apple_Terminal WTCODE_DETACHED_MODE=auto PATH="$dir/bin:$PATH" "$WTCODE" --detached :term3 tool "$(printf '한%.0s' {1..300})" >/dev/null 2>&1 || return 1
-  [[ $(sed -n 2p "$dir/osascript.args") == ". "*/wtcode-launch-*.sh ]] || { echo "  $(red FAIL): 900 bytes of Korean were typed in" >&2; return 1; }
+  TERM_PROGRAM=Apple_Terminal PATH="$dir/bin:$PATH" "$WTCODE" --detached :term3 tool "$(printf '한%.0s' {1..300})" >/dev/null 2>&1 || return 1
+  [[ $(<"$dir/osascript.args") == "cd "*" && . "*/wtcode-launch-*.sh ]] || { echo "  $(red FAIL): 900 bytes of Korean were typed in" >&2; return 1; }
   # too long to type: a script runs it instead, args intact
   long=$(printf 'word %.0s' {1..300})
-  TERM_PROGRAM=Apple_Terminal WTCODE_DETACHED_MODE=auto PATH="$dir/bin:$PATH" "$WTCODE" --detached :term2 tool $'two\nlines' "$long" >/dev/null 2>&1 || return 1
-  assert_eq "cd $GIT_WORKTREE_ROOT/term2" "$(sed -n 1p "$dir/osascript.args")" "still cds first" || return 1
-  script=$(sed -n 2p "$dir/osascript.args")
-  [[ $script == ". "*/wtcode-launch-*.sh ]] || { echo "  $(red FAIL): expected a script to run, got: $script" >&2; return 1; }
-  script=${script#. }
+  TERM_PROGRAM=Apple_Terminal PATH="$dir/bin:$PATH" "$WTCODE" --detached :term2 tool $'two\nlines' "$long" >/dev/null 2>&1 || return 1
+  script=$(<"$dir/osascript.args")
+  [[ $script == "cd $GIT_WORKTREE_ROOT/term2 && . "*/wtcode-launch-*.sh ]] || { echo "  $(red FAIL): expected a cd and a script to run, got: $script" >&2; return 1; }
+  script=${script#*&& . }
   (cd "$GIT_WORKTREE_ROOT/term2" && PATH="$dir/bin:$PATH" bash "$script")
   assert_eq "two
 lines|$long|" "$(sed -n '2,$p' "$dir/ran")" "the script runs the command, newlines included" || return 1
 }
 
-test_detached_falls_back_to_tmux_when_terminal_app_fails() {
-  local dir=$1 out
-  --private-tmux "$dir"
-  --fake-osascript "$dir" NOTFOUND
-  --recording-tool "$dir/bin/tool" "$dir/ran"
-  out=$(TERM_PROGRAM=Apple_Terminal WTCODE_DETACHED_MODE=auto PATH="$dir/bin:$PATH" "$WTCODE" --detached :fb "$dir/bin/tool" 2>&1) || return 1
-  assert_contains "$out" "tmux attach -t wtcode-detached" "fell back to tmux" || return 1
-  --wait-for "$dir/ran" || return 1
-  # and WTCODE_DETACHED_MODE=tmux doesn't even try the terminal app
-  rm "$dir/osascript.args"
-  TERM_PROGRAM=Apple_Terminal WTCODE_DETACHED_MODE=tmux PATH="$dir/bin:$PATH" "$WTCODE" --detached :fb2 tool >/dev/null 2>&1 || return 1
-  [[ ! -e $dir/osascript.args ]] || { echo "  $(red FAIL): WTCODE_DETACHED_MODE=tmux still scripted the terminal app" >&2; return 1; }
-}
-
-test_detached_without_tmux_fails_instead_of_exec() {
-  local dir=$1 out rc=0 p f path=
-  # PATH as is, minus tmux: a dir that has it is replaced by links to the rest
-  mkdir "$dir/bin"
-  local IFS=:; for p in $PATH; do
-    if [[ -x $p/tmux ]]; then
-      for f in "$p"/*; do [[ ${f##*/} == tmux ]] || ln -sf "$f" "$dir/bin/"; done
-      p=$dir/bin
-    fi
-    path+=${path:+:}$p
-  done; unset IFS
-  out=$(PATH=$path "$WTCODE" --detached :nope true 2>&1) || rc=$?
-  [[ $rc -ne 0 ]] || { echo "  $(red FAIL): should fail rather than run in the foreground" >&2; return 1; }
-  assert_contains "$out" "needs tmux" "explains why"
+test_detached_fails_when_terminal_app_does() {
+  local dir=$1 out rc=0
+  --fake-osascript "$dir" 1
+  out=$(TERM_PROGRAM=Apple_Terminal PATH="$dir/bin:$PATH" "$WTCODE" --detached :fail tool 2>&1) || rc=$?
+  [[ $rc -ne 0 ]] || { echo "  $(red FAIL): should fail" >&2; return 1; }
+  assert_contains "$out" "could not open a new Terminal window" "explains why"
 }
 
 ###############################################################################
@@ -1050,10 +1034,10 @@ ALL_TESTS=(
   test_launch_script_is_kept_for_rerun_and_goes_with_the_worktree
   test_detached_inside_tmux_starts_an_unselected_window
   test_detached_window_survives_the_tool_being_interrupted
-  test_detached_outside_tmux_collects_into_one_session
+  test_detached_refuses_without_tmux_or_a_known_terminal
+  test_detached_keeps_the_callers_env_out
   test_detached_in_terminal_app_opens_a_window
-  test_detached_falls_back_to_tmux_when_terminal_app_fails
-  test_detached_without_tmux_fails_instead_of_exec
+  test_detached_fails_when_terminal_app_does
 )
 
 if [[ $# -gt 0 ]]; then

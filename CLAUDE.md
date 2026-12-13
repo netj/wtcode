@@ -78,14 +78,12 @@ one of those knobs too, or add a new one and disable it here — otherwise
 running the test suite can inject text into an unrelated live session.
 
 `--detached` never types into an existing pane, but it does open new windows:
-outside tmux, a Terminal.app window via AppleScript, which `tests/test.sh`
-disables with `WTCODE_DETACHED_MODE=tmux` (the Terminal tests opt back in
-with a fake `osascript`). It also creates tmux windows/sessions, even
-outside tmux. `tests/test.sh` therefore points `TMUX_TMPDIR` at a throwaway
-dir, so the default tmux server is a private one. The detached tests each
-start their own server there (`--private-tmux`) and point `TMUX` at it. To
-try `--detached` by hand without touching your real session, do the same:
-`TMUX_TMPDIR=$(mktemp -d) ./wtcode.sh --detached ...` with `TMUX` unset.
+a tmux window inside tmux, or a Terminal.app window via AppleScript.
+`tests/test.sh` unsets `TMUX` and `TERM_PROGRAM`, so it refuses by default; the
+Terminal tests set `TERM_PROGRAM` along with a fake `osascript`, and the tmux
+tests each start a private server (`--private-tmux`, under a throwaway
+`TMUX_TMPDIR`) and point `TMUX` at it. To try `--detached` by hand without
+touching your real session, start such a server and point `TMUX` at it too.
 
 Manual smoke tests:
 

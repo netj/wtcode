@@ -48,10 +48,10 @@ wtcode [--base REF] [--detached] --exec CMD [CMD-ARGS...]
 - **`--base REF`** -- Fork a brand-new branch from `REF`.
 - **`--detached`** -- Start `CMD` in the background and return right away, leaving your current pane/window alone. Useful when a coding agent spins off a sub-task into its own worktree, e.g. `wtcode --detached :fix-x claude "fix x"`. Where the tool goes:
   - inside tmux: a new window in the current session, not selected
-  - outside tmux, in Terminal.app: a new Terminal window, with the window you were in put back in front
-  - otherwise: a window in a detached `wtcode-detached` tmux session (`tmux attach -t wtcode-detached`); set `WTCODE_DETACHED_MODE=tmux` to always use this outside tmux
+  - in Terminal.app: a new Terminal window, with the window you were in put back in front
+  - anywhere else: wtcode refuses to run
 
-  wtcode only sets the working directory: the tool gets the new window's own environment, not the caller's, so a tool that needs particular env vars should set them itself (e.g. a wrapper script). When the tool exits, the window stays open on a shell in the worktree.
+  wtcode only sets the working directory: the tool gets the new window's own environment, not the caller's (though tmux does pass on the caller's `PATH`), so a tool that needs particular env vars should set them itself (e.g. a wrapper script). When the tool exits, the window stays open on a shell in the worktree.
 - **`--help`** / **`--version`** -- Show help or version info.
 
 ### Examples
@@ -77,7 +77,6 @@ WTCODE_TOOL=cursor wtcode feature  # use cursor as default tool
 | `WTCODE_BRANCH_ORDER` | Initial picker order: `recent`, `name`, `full` (remote/name) |
 | `WTCODE_STATE_FILE` | Where the picker remembers its last state (default `$XDG_STATE_HOME/wtcode/state`; empty disables) |
 | `WTCODE_DETACHED` | Set to `true` to always `--detached` |
-| `WTCODE_DETACHED_MODE` | Outside tmux, where `--detached` goes: `auto` (a new Terminal.app window if possible, else tmux; default) or `tmux` |
 | `WTCODE_DEBUG` | Enable debug tracing when set to any value |
 | `GIT_WORKTREE_ROOT` | Override the directory where worktrees are created |
 
