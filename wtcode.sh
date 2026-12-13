@@ -40,20 +40,21 @@ ${WTCODE_DEBUG:+set -x}
 
 --msg() { echo "wtcode: $*" >&2; }
 # @q ARG... -- the args as POSIX shell words, for typing into any shell or
-# writing into a script: plain words stay bare, anything else is put in
-# single quotes (a ' inside as '\''), so newlines, tabs, $, !, etc. are taken
-# literally. (bare words have none of: whitespace, quotes, globs, a leading
-# ~ = %, or anything else zsh/fish treat specially). sed, not ${a//\'/...}:
-# bash 3.2 takes seconds on a long arg that way, and mangles \x01 bytes
+# writing into a script: plain words stay bare (so an alias still expands),
+# anything else is single-quoted by bash's own `alias` printing, which does
+# '...' with '\'' the same in bash 3.2 through 5 (unlike set -x, ${a@Q} and
+# printf %q, which use $'..' in bash 5). newlines, tabs, $, !, etc. are then
+# taken literally by bash, zsh and sh/dash. (bare words have none of:
+# whitespace, quotes, globs, a leading ~ = %, or anything else zsh/fish treat
+# specially)
 @q() {
-  local a out=()
+  local a q out=()
   for a; do
     if [[ $a =~ ^[A-Za-z0-9_./:@+,-][A-Za-z0-9_./:@+,=-]*$ ]]; then out+=("$a")
-    else
-      a=$(printf '%s.' "$a" | LC_ALL=C sed "s/'/'\\\\''/g")   # (. keeps trailing newlines)
-      out+=("'${a%.}'")
+    else alias q="$a"; q=$(alias q); out+=("${q#*=}")
     fi
   done
+  unalias q 2>/dev/null
   printf '%s\n' "${out[*]-}"
 }
 --sanitize-branch-name() {
