@@ -29,7 +29,7 @@ trap 'tmux kill-server 2>/dev/null; rm -rf "$TMUX_TMPDIR"' EXIT
 # the picker remembers its last state on disk; tests must not touch the real
 # one (individual tests opt in by pointing this at a temp file)
 export WTCODE_STATE_FILE=
-unset WTCODE_BASE_REF WTCODE_BRANCH_SCOPE WTCODE_BRANCH_ORDER 2>/dev/null || true
+unset WTCODE_BASE_REF WTCODE_BRANCH_SCOPE WTCODE_BRANCH_ORDER WTCODE_SPLIT 2>/dev/null || true
 
 pass=0; fail=0; failures=()
 
@@ -899,6 +899,108 @@ lines|$long|" "$(sed -n '2,$p' "$dir/ran")" "args arrive intact, however long, n
   assert_eq "2" "$(tmux list-windows -t mine | wc -l | tr -d ' ')" "window kept open after the tool exits"
 }
 
+test_detached_split_opens_an_unselected_pane() {
+  local dir=$1 out
+  --private-tmux "$dir"
+  tmux new-session -d -s mine -x 120 -y 40
+  tmux new-session -d -s other
+  export TMUX="$(tmux display -p -t mine '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p -t mine '#{pane_id}')
+  mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"; --recording-tool "$dir/bin/tool2" "$dir/ran2"
+  out=$("$WTCODE" --detached --split :pane "$dir/bin/tool" "a b" 2>&1) ||
+    { echo "  $(red FAIL): $out" >&2; return 1; }
+  assert_contains "$out" "in tmux pane mine:0 %" "says where it went" || return 1
+  --wait-for "$dir/ran" || return 1
+  assert_eq "$GIT_WORKTREE_ROOT/pane" "$(sed -n 1p "$dir/ran")" "ran in the new worktree" || return 1
+  assert_eq "a b|" "$(sed -n 2p "$dir/ran")" "args intact" || return 1
+  assert_eq "1 2 $TMUX_PANE" "$(tmux display -p -t mine '#{session_windows} #{window_panes} #{pane_id}')" "a second pane in the same window, the current one still selected" || return 1
+  # the env var does the same
+  WTCODE_DETACHED=true WTCODE_TMUX_MODE=split-window "$WTCODE" :pane2 "$dir/bin/tool2" >/dev/null 2>&1 || return 1
+  --wait-for "$dir/ran2" || return 1
+  assert_eq "3" "$(tmux display -p -t mine '#{window_panes}')" "WTCODE_TMUX_MODE=split-window splits too"
+}
+
+# a split takes half the window across its edge: at the top, or on the right
+# with --split=h; once the window is full, a new window instead. (not with
+# --detached, which zooms a lone pane, hiding the layout)
+test_split_spans_the_window_edge_and_always_fits() {
+  local dir=$1 n out
+  --private-tmux "$dir"
+  tmux new-session -d -s wide -x 160 -y 20
+  tmux new-session -d -s narrow -x 80 -y 20
+  mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"
+  export TMUX="$(tmux display -p -t wide '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p -t wide '#{pane_id}')
+  "$WTCODE" --split=h :w "$dir/bin/tool" >/dev/null 2>&1 || return 1
+  assert_eq "20 0" "$(tmux list-panes -t wide -F '#{pane_height} #{pane_left}' | grep -v ' 0$' | sed 's/ [0-9]*$/ 0/')" "full height, on the right" || return 1
+  export TMUX_PANE=$(tmux display -p -t narrow '#{pane_id}')
+  for n in 1 2 3 4; do   # a plain split of the caller's pane runs out by the 4th
+    "$WTCODE" --split ":n$n" "$dir/bin/tool" >/dev/null 2>&1 ||
+      { echo "  $(red FAIL): split $n failed" >&2; return 1; }
+  done
+  assert_eq "5 80" "$(tmux display -p -t narrow '#{window_panes}') $(tmux list-panes -t narrow -F '#{pane_width}' | sort -u)" "all full width" || return 1
+  assert_eq "$TMUX_PANE" "$(tmux list-panes -t narrow -F '#{pane_bottom} #{pane_id}' | sort -n | tail -1 | cut -d' ' -f2)" "new panes go above the caller's" || return 1
+  "$WTCODE" --split=x :bad true >/dev/null 2>&1 && { echo "  $(red FAIL): --split=x should be refused" >&2; return 1; }
+  out=$(for n in 5 6 7 8; do "$WTCODE" --split ":n$n" "$dir/bin/tool" 2>&1 || echo FAILED; done)
+  assert_contains "$out" "so a new window instead" "a full window gives way to a new one" || return 1
+  [[ $out != *FAILED* ]] || { echo "  $(red FAIL): a launch failed: $out" >&2; return 1; }
+  assert_eq "9" "$(tmux list-panes -s -t narrow | wc -l | tr -d ' ')" "every launch got a pane or window" || return 1
+  # any other failure is shown, not turned into a window
+  out=$(TMUX_PANE=%999 "$WTCODE" --split :stale "$dir/bin/tool" 2>&1) && { echo "  $(red FAIL): a bad pane should fail" >&2; return 1; }
+  assert_contains "$out" "can't find pane" "tmux's own error" || return 1
+  assert_eq "9" "$(tmux list-panes -s -t narrow | wc -l | tr -d ' ')" "and no window instead"
+}
+
+# what the caller sees stays as it was: a zoomed or lone pane is zoomed after
+test_detached_split_keeps_a_zoomed_pane_zoomed() {
+  local dir=$1
+  --private-tmux "$dir"
+  tmux new-session -d -s lone -x 120 -y 40
+  export TMUX="$(tmux display -p -t lone '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p -t lone '#{pane_id}')
+  mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"
+  "$WTCODE" --detached --split :lone "$dir/bin/tool" >/dev/null 2>&1 || return 1
+  assert_eq "1 2 $TMUX_PANE" "$(tmux display -p -t lone '#{window_zoomed_flag} #{window_panes} #{pane_id}')" "a lone pane: split, and zoomed on it" || return 1
+  tmux new-session -d -s mine -x 120 -y 40
+  tmux split-window -d -t mine
+  export TMUX_PANE=$(tmux display -p -t mine '#{pane_id}')
+  "$WTCODE" --detached --split :plain "$dir/bin/tool" >/dev/null 2>&1 || return 1
+  assert_eq "0" "$(tmux display -p -t mine '#{window_zoomed_flag}')" "an unzoomed window stays unzoomed" || return 1
+  tmux resize-pane -Z -t "$TMUX_PANE"
+  "$WTCODE" --detached --split :zoomed "$dir/bin/tool" >/dev/null 2>&1 || return 1
+  assert_eq "1 4 $TMUX_PANE" "$(tmux display -p -t mine '#{window_zoomed_flag} #{window_panes} #{pane_id}')" "split, still zoomed on the caller's pane"
+}
+
+test_split_without_detached_runs_in_the_new_pane() {
+  local dir=$1 out
+  --private-tmux "$dir"
+  tmux new-session -d -s mine -x 120 -y 40
+  export TMUX="$(tmux display -p -t mine '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p -t mine '#{pane_id}')
+  mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"
+  "$WTCODE" --split :sp "$dir/bin/tool" >/dev/null 2>&1 || return 1
+  --wait-for "$dir/ran" || return 1
+  assert_eq "$GIT_WORKTREE_ROOT/sp" "$(sed -n 1p "$dir/ran")" "ran in the new worktree" || return 1
+  assert_eq "2" "$(tmux display -p -t mine '#{window_panes}')" "in a split pane" || return 1
+  [[ $(tmux display -p -t mine '#{pane_id}') != "$TMUX_PANE" ]] || { echo "  $(red FAIL): the new pane should be selected" >&2; return 1; }
+}
+
+# typed into the caller's pane, or a new one next to it, even when the
+# session's current window is another one
+test_tmux_modes_target_the_callers_pane() {
+  local dir=$1 m ran
+  --private-tmux "$dir"
+  tmux new-session -d -s mine -x 120 -y 40
+  export TMUX="$(tmux display -p -t mine '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p -t mine '#{pane_id}')
+  tmux new-window -t mine:   # now the current window
+  tmux new-session -d -s other
+  mkdir "$dir/bin"
+  for m in send-keys split-window new-window; do
+    --recording-tool "$dir/bin/$m" "$dir/ran.$m" "echo \$TMUX_PANE > $dir/pane.$m"
+    WTCODE_TMUX_MODE=$m "$WTCODE" ":$m" "$dir/bin/$m" >/dev/null 2>&1 || return 1
+    --wait-for "$dir/pane.$m" || return 1
+  done
+  assert_eq "$TMUX_PANE" "$(<"$dir/pane.send-keys")" "send-keys types into the caller's pane" || return 1
+  assert_eq "mine:0" "$(tmux display -p -t "$(<"$dir/pane.split-window")" '#{session_name}:#{window_index}')" "split-window splits the caller's window" || return 1
+  assert_eq "mine" "$(tmux display -p -t "$(<"$dir/pane.new-window")" '#{session_name}')" "new-window opens in the caller's session"
+}
+
 test_detached_window_survives_the_tool_being_interrupted() {
   local dir=$1 pane
   --private-tmux "$dir"
@@ -1034,6 +1136,11 @@ ALL_TESTS=(
   test_launch_script_is_kept_for_rerun_and_goes_with_the_worktree
   test_detached_inside_tmux_starts_an_unselected_window
   test_detached_window_survives_the_tool_being_interrupted
+  test_tmux_modes_target_the_callers_pane
+  test_detached_split_opens_an_unselected_pane
+  test_split_spans_the_window_edge_and_always_fits
+  test_detached_split_keeps_a_zoomed_pane_zoomed
+  test_split_without_detached_runs_in_the_new_pane
   test_detached_refuses_without_tmux_or_a_known_terminal
   test_detached_keeps_the_callers_env_out
   test_detached_in_terminal_app_opens_a_window

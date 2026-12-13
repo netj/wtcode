@@ -37,8 +37,8 @@ ln -s "$PWD/wtcode.sh" /usr/local/bin/wtcode
 ## Usage
 
 ```
-wtcode [--base REF] [--detached] [BRANCH] [CMD [CMD-ARGS...]]
-wtcode [--base REF] [--detached] --exec CMD [CMD-ARGS...]
+wtcode [--base REF] [--detached] [--split[=v|h]] [BRANCH] [CMD [CMD-ARGS...]]
+wtcode [--base REF] [--detached] [--split[=v|h]] --exec CMD [CMD-ARGS...]
 ```
 
 - **`BRANCH`** -- Git branch or worktree name. If omitted and [fzf](https://github.com/junegunn/fzf) is available, interactively select one. An existing local branch, or a remote one given as `REMOTE/NAME`, is used as is; any other text is slugified into a new branch name. Tags and commits are not looked up (use `--base REF` to start from one). Surround with `:` to create a new branch (use `:::name` or `name:::` to avoid fzf matching the colons).
@@ -47,11 +47,12 @@ wtcode [--base REF] [--detached] --exec CMD [CMD-ARGS...]
 - **`--exec`** -- Skip the branch argument; select interactively via fzf, then launch `CMD`.
 - **`--base REF`** -- Fork a brand-new branch from `REF`.
 - **`--detached`** -- Start `CMD` in the background and return right away, leaving your current pane/window alone. Useful when a coding agent spins off a sub-task into its own worktree, e.g. `wtcode --detached :fix-x claude "fix x"`. Where the tool goes:
-  - inside tmux: a new window in the current session, not selected
+  - inside tmux: a new window in the current session, not selected (with `--split`, a new pane)
   - in Terminal.app: a new Terminal window, with the window you were in put back in front
   - anywhere else: wtcode refuses to run
 
-  wtcode only sets the working directory: the tool gets the new window's own environment, not the caller's (though tmux does pass on the caller's `PATH`), so a tool that needs particular env vars should set them itself (e.g. a wrapper script). When the tool exits, the window stays open on a shell in the worktree.
+  wtcode only sets the working directory: the tool gets the new window's own environment, not the caller's (though tmux does pass on the caller's `PATH`), so a tool that needs particular env vars should set them itself (e.g. a wrapper script). The command is typed into the new window's shell, as `cd WORKTREE && CMD`, so it is in that shell's history, and the window stays open on that shell when the tool exits.
+- **`--split[=v|h]`** -- Inside tmux, launch in a new pane instead of the current one (same as `WTCODE_TMUX_MODE=split-window`, with `WTCODE_SPLIT=v|h`). It takes half the window: `v` (the default) across its full width at the top, `h` across its full height on the right. Once the window has no room left, it opens a new window instead. With `--detached`, your pane stays selected, and zoomed if it was (or was alone in its window, so nothing on screen changes), e.g. `wtcode --detached --split=h :fix-x claude "fix x"`.
 - **`--help`** / **`--version`** -- Show help or version info.
 
 ### Examples
@@ -77,6 +78,7 @@ WTCODE_TOOL=cursor wtcode feature  # use cursor as default tool
 | `WTCODE_BRANCH_ORDER` | Initial picker order: `recent`, `name`, `full` (remote/name) |
 | `WTCODE_STATE_FILE` | Where the picker remembers its last state (default `$XDG_STATE_HOME/wtcode/state`; empty disables) |
 | `WTCODE_DETACHED` | Set to `true` to always `--detached` |
+| `WTCODE_SPLIT` | Where a `split-window` pane goes: `v` (full width, at the top; default) or `h` (full height, on the right) |
 | `WTCODE_DEBUG` | Enable debug tracing when set to any value |
 | `GIT_WORKTREE_ROOT` | Override the directory where worktrees are created |
 
