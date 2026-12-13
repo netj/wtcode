@@ -51,7 +51,7 @@ wtcode [--base REF] [--detached] --exec CMD [CMD-ARGS...]
   - in Terminal.app: a new Terminal window, with the window you were in put back in front
   - anywhere else: wtcode refuses to run
 
-  wtcode only sets the working directory: the tool gets the new window's own environment, not the caller's, so a tool that needs particular env vars should set them itself (e.g. a wrapper script). When the tool exits, the window stays open on a shell in the worktree.
+  wtcode only sets the working directory: the tool gets the new window's own environment, not the caller's (though tmux does pass on the caller's `PATH`), so a tool that needs particular env vars should set them itself (e.g. a wrapper script). When the tool exits, the window stays open on a shell in the worktree.
 - **`--help`** / **`--version`** -- Show help or version info.
 
 ### Examples

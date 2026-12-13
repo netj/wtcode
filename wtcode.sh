@@ -940,120 +940,70 @@ APPLESCRIPT
 ## --launch-detached -- start the tool out of sight, without taking focus
 ###############################################################################
 # For spinning off parallel work, e.g. a coding agent starting a sub-task in
-# its own worktree: the tool gets a terminal of its own, nothing current is
-# typed into, selected or resized, and wtcode returns right away.
+# its own worktree: the tool gets a window of its own, nothing current is
+# typed into or selected, and wtcode returns right away. Only inside tmux or
+# Terminal.app; anywhere else wtcode refuses (starting a tmux server of its
+# own would hand the caller's env to every window that server ever opens).
 #
-# Where it can, the tool is run as the new window's own command rather than
-# typed into a fresh shell there (as the send-keys modes do): input typed
-# before that shell is ready goes through the tty's line buffer, which drops
-# whatever exceeds MAX_CANON (1024 bytes on macOS) -- a long prompt for claude
-# would never run. Once the tool exits, a login shell takes over in the
-# worktree, so the window stays open there like it would after a send-keys.
-#
-# Works only where there's a window to open: inside tmux (a new, unselected
-# window in the current session), or in a terminal app that can open one and
-# hand focus back (--launch-detached--macos--$TERM_PROGRAM). Anywhere else,
-# wtcode refuses. (starting a tmux server of its own would hand the caller's
-# env to every window that server ever opens)
-# Another one (zellij, screen, another terminal app) can go in the same way,
-# as long as it doesn't keep the focus.
-
-# --detached-backend -- prints the function that can start the tool from here
---detached-backend() {
-  local termprog=${TERM_PROGRAM-${TERMINAL_EMULATOR-}}
-  if [[ -n ${TMUX:-} ]]; then
-    echo --launch-detached--tmux
-  elif type -- "--launch-detached--macos--$termprog" &>/dev/null &&
-       type osascript &>/dev/null; then
-    echo "--launch-detached--macos--$termprog"
-  else
-    --msg "--detached only works inside tmux or Terminal.app"
-    return 1
-  fi
-}
+# The tool runs from a throwaway script, so a prompt of any length gets
+# through: a tmux command can't carry ~16KB, and a tty's line buffer drops
+# typed input past 1024 bytes (MAX_CANON on macOS).
 
 # fail before picking or creating a worktree, if --detached can't work here
 --check-detached() {
-  [[ $WTCODE_DETACHED != true ]] || --detached-backend >/dev/null || exit
-}
-
---launch-detached() {
-  local backend
-  backend=$(--detached-backend) || exit
-  "$backend" "$@"
+  [[ $WTCODE_DETACHED == true ]] || return 0
+  [[ -n ${TMUX:-} || ${TERM_PROGRAM-} == Apple_Terminal ]] && return 0
+  --msg "--detached only works inside tmux or Terminal.app"
+  exit 1
 }
 
 # --launch-script LINE... -- a throwaway script of these lines, which removes
-# itself as it starts; prints its path. keeps a command of any length out of
-# what has size limits: a tty's line buffer, a tmux command (~16KB)
+# itself as it starts; prints its path
 --launch-script() {
   local script
-  script=$(mktemp "${TMPDIR:-/tmp}/wtcode-run.XXXXXX") || return 1
-  { echo 'rm -f -- "$0"'; printf '%s\n' "$@"; } > "$script" || { rm -f "$script"; return 1; }
+  script=$(mktemp "${TMPDIR:-/tmp}/wtcode-run.XXXXXX") || exit
+  { echo 'rm -f -- "$0"'; printf '%s\n' "$@"; } > "$script" || exit
   echo "$script"
 }
 
-# Terminal.app: `do script` without `in` opens a new window, which Terminal
-# also brings to the front -- so the window that was in front is put back on
-# top right after. Unlike tmux, Terminal can only type the command into the
-# new window's shell. Lines that may not fit the tty's buffer (see above) go
-# in a throwaway script; then that's what's typed
---launch-detached--macos--Apple_Terminal() {
-  local cd_cmd="cd $(@q "$PWD")" run_cmd="$(@q "$@")" result script=
-  # the tty's limit is in bytes, and both lines are queued before the shell reads them
-  if (( $(printf '%s\n%s\n' "$cd_cmd" "$run_cmd" | wc -c) > 900 )); then
-    script=$(--launch-script "$run_cmd") || exit
-    run_cmd="bash $(@q "$script")"
+--launch-detached() {
+  if [[ -n ${TMUX:-} ]]; then
+    --launch-detached--tmux "$@"
+  else
+    --launch-detached--Apple_Terminal "$@"
   fi
-  result=$(osascript - "$cd_cmd" "$run_cmd" <<'APPLESCRIPT'
-on run argv
-  tell application "Terminal"
-    try
-      set prev to missing value
-      if (count of windows) > 0 then set prev to front window
-      set t to do script (item 1 of argv as text)
-      repeat with i from 2 to count of argv
-        do script (item i of argv as text) in t
-      end repeat
-      if prev is not missing value then set frontmost of prev to true
-      return "OK"
-    on error
-      return "NOTFOUND"
-    end try
-  end tell
-end run
-APPLESCRIPT
-  ) || result=
-  if [[ $result != OK ]]; then
-    [[ -z $script ]] || rm -f "$script"
-    --msg "could not open a new Terminal window"
-    exit 1
-  fi
-  --msg "started in the background, in a new Terminal window"
 }
 
-# tmux, from inside it. Prints where it went: SESSION:WINDOW %PANE
+# a new window in the current session, not selected. once the tool exits, a
+# shell takes over there, so the window stays open. `trap : INT`: a tool ended
+# with ^C must not take the bash running it down too (bash exits on a child's
+# SIGINT), or the window would close instead
 --launch-detached--tmux() {
-  local name out script tmux path session
-  name=$(git branch --show-current 2>/dev/null) || name=
-  [[ -n $name ]] || name=$(basename "$PWD")
-  # what the window runs, in a script: a tmux command can't carry a long
-  # prompt. `trap : INT`: a tool ended with ^C must not take the
-  # non-interactive bash running it down too (bash exits on a child's SIGINT),
-  # or the window would close instead of leaving the shell
-  script=$(--launch-script \
-    'trap : INT' \
-    "$(@q "$@")" \
-    'exec "${SHELL:-sh}" -l') || exit
-  # tmux copies the client's PATH into a new window: give it the server's own,
-  # not the caller's (and find tmux first, as that PATH may not have it)
-  tmux=$(command -v tmux) &&
-  path=$("$tmux" show-environment -g PATH) &&
-  session=$("$tmux" display -p ${TMUX_PANE:+-t "$TMUX_PANE"} '#{session_id}') &&
-  out=$(env "$path" "$tmux" new-window -d -t "$session:" -c "$PWD" -n "$name" \
+  local script out
+  script=$(--launch-script 'trap : INT' "$(@q "$@")" 'exec "${SHELL:-sh}" -l')
+  out=$(tmux new-window -d -c "$PWD" -n "$(basename "$PWD")" \
     -P -F '#{session_name}:#{window_index} #{pane_id}' -- "$BASH" "$script") ||
     { rm -f "$script"; exit 1; }
   --msg "started in the background, in tmux window $out"
+}
+
+# `do script` opens a new window and types into its shell, and Terminal brings
+# it to the front, so the window that was in front is put back on top after
+--launch-detached--Apple_Terminal() {
+  local script
+  script=$(--launch-script "$(@q "$@")")
+  osascript - "cd $(@q "$PWD") && bash $(@q "$script")" >/dev/null <<'APPLESCRIPT' ||
+on run argv
+  tell application "Terminal"
+    set prev to missing value
+    if (count of windows) > 0 then set prev to front window
+    do script (item 1 of argv)
+    if prev is not missing value then set frontmost of prev to true
+  end tell
+end run
+APPLESCRIPT
+    { rm -f "$script"; --msg "could not open a new Terminal window"; exit 1; }
+  --msg "started in the background, in a new Terminal window"
 }
 
 ###############################################################################

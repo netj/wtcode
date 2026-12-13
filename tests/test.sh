@@ -699,7 +699,7 @@ test_no_provisioning_for_non_claude_tools() {
 
 # --recording-tool PATH OUT [THEN] -- a tool that records to OUT where it
 # ran and what it got, then runs THEN. (detached tools are given by path:
-# wtcode passes on no environment, PATH included -- the window has its own)
+# the window has its own environment)
 --recording-tool() {
   printf '#!/usr/bin/env bash\n{ pwd; printf "%%s|" "$@"; echo; } > %q\n%s\n' "$2" "${3-}" > "$1"
   chmod +x "$1"
@@ -761,39 +761,32 @@ test_detached_keeps_the_callers_env_out() {
   tmux new-session -d -s mine
   export TMUX="$(tmux display -p '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p '#{pane_id}')
   mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran" "env > $dir/env.tmp; mv $dir/env.tmp $dir/env"
-  WTCODE_TEST_LEAK=1 PATH="$dir/leak-bin:$PATH" "$WTCODE" --detached :in "$dir/bin/tool" >/dev/null 2>&1 || return 1
+  WTCODE_TEST_LEAK=1 "$WTCODE" --detached :in "$dir/bin/tool" >/dev/null 2>&1 || return 1
   --wait-for "$dir/env" || return 1
-  assert_eq "" "$(grep -i leak "$dir/env")" "sees nothing of the caller's"
+  assert_eq "" "$(grep WTCODE_TEST_LEAK "$dir/env")" "sees nothing of the caller's"
 }
 
-# --fake-osascript DIR REPLY -- an osascript that records its args, one per
-# line, to DIR/osascript.args and answers REPLY, never touching a real app
+# --fake-osascript DIR RC -- an osascript that records its args, one per
+# line, to DIR/osascript.args and exits with RC, never touching a real app
 --fake-osascript() {
   mkdir -p "$1/bin"
-  printf '#!/usr/bin/env bash\ncat >/dev/null; shift; printf "%%s\\n" "$@" > %q; echo %q\n' "$1/osascript.args" "$2" > "$1/bin/osascript"
+  printf '#!/usr/bin/env bash\ncat >/dev/null; shift; printf "%%s\\n" "$@" > %q; exit %d\n' "$1/osascript.args" "$2" > "$1/bin/osascript"
   chmod +x "$1/bin/osascript"
 }
 
 test_detached_in_terminal_app_opens_a_window() {
-  local dir=$1 out script long
-  --fake-osascript "$dir" OK
+  local dir=$1 out line script long
+  --fake-osascript "$dir" 0
   mkdir -p "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"
-  out=$(TERM_PROGRAM=Apple_Terminal PATH="$dir/bin:$PATH" "$WTCODE" --detached :term tool "a b" 2>&1) ||
+  long=$(printf 'word %.0s' {1..300})
+  out=$(TERM_PROGRAM=Apple_Terminal PATH="$dir/bin:$PATH" "$WTCODE" --detached :term tool $'two\nlines' "$long" 2>&1) ||
     { echo "  $(red FAIL): $out" >&2; return 1; }
   assert_contains "$out" "new Terminal window" "says where it went" || return 1
-  assert_eq "cd $GIT_WORKTREE_ROOT/term
-tool 'a b'" "$(<"$dir/osascript.args")" "types the cd, then the command, as given" || return 1
-  # what fits in characters but not in bytes goes in a script too
-  TERM_PROGRAM=Apple_Terminal PATH="$dir/bin:$PATH" "$WTCODE" --detached :term3 tool "$(printf '한%.0s' {1..300})" >/dev/null 2>&1 || return 1
-  [[ $(sed -n 2p "$dir/osascript.args") == "bash "*wtcode-run.* ]] || { echo "  $(red FAIL): 900 bytes of Korean were typed in" >&2; return 1; }
-  # too long to type: a throwaway script runs it instead, args intact
-  long=$(printf 'word %.0s' {1..300})
-  TERM_PROGRAM=Apple_Terminal PATH="$dir/bin:$PATH" "$WTCODE" --detached :term2 tool $'two\nlines' "$long" >/dev/null 2>&1 || return 1
-  assert_eq "cd $GIT_WORKTREE_ROOT/term2" "$(sed -n 1p "$dir/osascript.args")" "still cds first" || return 1
-  script=$(sed -n 2p "$dir/osascript.args")
-  [[ $script == "bash "*wtcode-run.* ]] || { echo "  $(red FAIL): expected a script to run, got: $script" >&2; return 1; }
-  script=${script#bash }
-  (cd "$GIT_WORKTREE_ROOT/term2" && PATH="$dir/bin:$PATH" bash "$script")
+  line=$(<"$dir/osascript.args")
+  [[ $line == "cd $GIT_WORKTREE_ROOT/term && bash "*wtcode-run.* ]] ||
+    { echo "  $(red FAIL): expected a cd and a script to run, got: $line" >&2; return 1; }
+  script=${line#*&& bash }
+  (cd "$GIT_WORKTREE_ROOT/term" && PATH="$dir/bin:$PATH" bash "$script")
   assert_eq "two
 lines|$long|" "$(sed -n '2,$p' "$dir/ran")" "the script runs the command, newlines included" || return 1
   [[ ! -e $script ]] || { echo "  $(red FAIL): the script should remove itself" >&2; return 1; }
@@ -801,7 +794,7 @@ lines|$long|" "$(sed -n '2,$p' "$dir/ran")" "the script runs the command, newlin
 
 test_detached_fails_when_terminal_app_does() {
   local dir=$1 out rc=0
-  --fake-osascript "$dir" NOTFOUND
+  --fake-osascript "$dir" 1
   out=$(TERM_PROGRAM=Apple_Terminal PATH="$dir/bin:$PATH" "$WTCODE" --detached :fail tool 2>&1) || rc=$?
   [[ $rc -ne 0 ]] || { echo "  $(red FAIL): should fail" >&2; return 1; }
   assert_contains "$out" "could not open a new Terminal window" "explains why"
