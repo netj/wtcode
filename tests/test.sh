@@ -250,6 +250,33 @@ test_existing_branch_not_checked_out_anywhere() {
   assert_eq "dormant" "$(git -C "$GIT_WORKTREE_ROOT/dormant" branch --show-current)"
 }
 
+test_branch_sharing_a_tag_name_is_not_reset() {
+  local dir=$1 tip
+  git tag v2
+  git checkout -q -b v2
+  git commit -q --allow-empty -m work
+  tip=$(git rev-parse HEAD)
+  git checkout -q main
+  "$WTCODE" v2 true >/dev/null 2>&1
+  assert_eq "$tip" "$(git rev-parse refs/heads/v2)" "branch v2 must keep its commits" || return 1
+  assert_eq v2 "$(git -C "$GIT_WORKTREE_ROOT/v2" branch --show-current)" "should check out branch v2"
+}
+
+test_tag_argument_is_just_a_new_branch_name() {
+  local dir=$1
+  git tag v1.0
+  git commit -q --allow-empty -m later
+  "$WTCODE" v1.0 true >/dev/null 2>&1
+  assert_eq "$(git rev-parse main)" "$(git rev-parse refs/heads/v1-0)" \
+    "new branch should fork from the default base, not the tag"
+}
+
+test_head_argument_is_refused() {
+  local dir=$1
+  "$WTCODE" HEAD true >/dev/null 2>&1 && return 1
+  assert_eq "" "$(git for-each-ref refs/heads/head)" "no branch named head"
+}
+
 test_slash_in_new_branch_name() {
   local dir=$1
   local out
@@ -936,6 +963,9 @@ ALL_TESTS=(
   test_after_suffix_resolves_via_precheck
   test_new_branch_default
   test_existing_branch_not_checked_out_anywhere
+  test_branch_sharing_a_tag_name_is_not_reset
+  test_tag_argument_is_just_a_new_branch_name
+  test_head_argument_is_refused
   test_slash_in_new_branch_name
   test_list_scopes
   test_list_orders

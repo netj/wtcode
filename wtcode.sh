@@ -63,6 +63,8 @@ Usage: wtcode [--base REF] [--detached] [BRANCH] [CMD [CMD-ARGS...]]
        wtcode [--base REF] [--detached] --exec CMD [CMD-ARGS...]
 
   BRANCH     Git branch or worktree name to switch to.
+             Any other text is slugified into a new branch name; tags and
+             commits are not looked up (use --base REF to start from one).
              If omitted and fzf is available, interactively select one.
              Surround with ':' to force creating a new branch
              (use multiple colons to avoid fzf matching, e.g., :::my-branch
@@ -628,6 +630,10 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
     }'
 }
 
+# whether exactly this ref exists. unlike rev-parse, never resolves a revision
+# (tag, commit, HEAD~1) or, on macOS, a name that differs only in case
+--ref-exists() { git for-each-ref --format='%(refname)' "$1" | grep -qxF "$1"; }
+
 ###############################################################################
 ## --enter-git-worktree -- select branch and create/switch worktree
 ###############################################################################
@@ -675,10 +681,13 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
   fi
 
   # sanitize free-form text into a valid git branch name
-  # (skip if it already matches an existing branch/ref to preserve case)
-  if $force_new_branch || ! git rev-parse --verify "$branch_name" &>/dev/null; then
+  # (an existing local or remote branch is taken as is)
+  if $force_new_branch ||
+     ! { --ref-exists "refs/heads/$branch_name" || --ref-exists "refs/remotes/$branch_name"; }; then
     branch_name=$(--sanitize-branch-name "$branch_name")
     : ${branch_name:?branch name is empty after sanitization}
+    # a branch "head" makes HEAD ambiguous on case-insensitive filesystems
+    [[ $branch_name != head ]] || { --msg "not creating a branch named 'head'"; exit 1; }
   fi
 
   # check if branch_name refers to a remote branch (e.g., origin/feature-x)
@@ -742,15 +751,15 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
   if [[ -e "$worktree_path"/.git ]]; then
     --msg "using existing worktree: $worktree_path"
     WTCODE_WORKTREE_EXISTED=true
-  elif [[ -n ${remote_branch-} ]] && ! git rev-parse --verify "refs/heads/$branch_name" &>/dev/null; then
+  elif [[ -n ${remote_branch-} ]] && ! --ref-exists "refs/heads/$branch_name"; then
     # remote branch: create local tracking branch in a new worktree
     --msg "creating worktree for remote branch: $remote_branch"
     git worktree add -b "$branch_name" "$worktree_path" "$remote_branch"
     git -C "$worktree_path" branch --set-upstream-to="$remote_branch" "$branch_name"
-  elif git rev-parse "$branch_name" &>/dev/null; then
+  elif --ref-exists "refs/heads/$branch_name"; then
     # branch exists, just check it out in a new worktree with the same name
     --msg "creating worktree for branch: $branch_name"
-    git worktree add -B "$branch_name" "$worktree_path" "$(git rev-parse "$branch_name")"
+    git worktree add "$worktree_path" "$branch_name"
   else
     # fork a base ref and create the new worktree: defaults to origin/HEAD
     # (falling back to origin/main, origin/master, then the current HEAD);
