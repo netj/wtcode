@@ -132,6 +132,27 @@ test_matching_branch_and_dir_still_works() {
   assert_eq "$GIT_WORKTREE_ROOT/foo" "$out" "matching branch+dir should still resolve"
 }
 
+test_branch_name_prefix_is_not_a_match() {
+  local dir=$1 out
+  # "feature" is only a path prefix of these; it is not a branch itself
+  git worktree add -q "$GIT_WORKTREE_ROOT/b" -b feature/b
+  out=$("$WTCODE" feature pwd 2>&1) && { echo "  expected failure, got: $out" >&2; return 1; }
+  # git itself refuses `feature` next to `feature/*`, and says why
+  assert_contains "$out" "cannot lock ref" "only feature/b: should try to create feature" || return 1
+  git branch feature/a
+  out=$("$WTCODE" feature pwd 2>&1) && { echo "  expected failure, got: $out" >&2; return 1; }
+  assert_contains "$out" "cannot lock ref" "feature/a and feature/b: should try to create feature"
+}
+
+test_remote_name_finds_drifted_local_branch() {
+  local dir=$1 out
+  git remote add origin "$dir"
+  git update-ref refs/remotes/origin/feature HEAD
+  git worktree add -q "$GIT_WORKTREE_ROOT/other" -b feature
+  out=$("$WTCODE" origin/feature pwd 2>/dev/null | tail -1)
+  assert_eq "$GIT_WORKTREE_ROOT/other" "$out" "origin/feature should cd to where local feature is checked out"
+}
+
 ###############################################################################
 # tests for trailing-colon parsing (commit a80608f)
 ###############################################################################
@@ -225,6 +246,37 @@ test_existing_branch_not_checked_out_anywhere() {
   out=$("$WTCODE" dormant pwd 2>/dev/null | tail -1)
   assert_eq "$GIT_WORKTREE_ROOT/dormant" "$out" "existing dormant branch should get its own worktree" || return 1
   assert_eq "dormant" "$(git -C "$GIT_WORKTREE_ROOT/dormant" branch --show-current)"
+}
+
+test_branch_sharing_a_tag_name_is_not_reset() {
+  local dir=$1 tip
+  git tag v2
+  git checkout -q -b v2
+  git commit -q --allow-empty -m work
+  tip=$(git rev-parse HEAD)
+  git checkout -q main
+  "$WTCODE" v2 true >/dev/null 2>&1
+  assert_eq "$tip" "$(git rev-parse refs/heads/v2)" "branch v2 must keep its commits" || return 1
+  assert_eq v2 "$(git -C "$GIT_WORKTREE_ROOT/v2" branch --show-current)" "should check out branch v2"
+}
+
+test_tag_argument_is_just_a_new_branch_name() {
+  local dir=$1
+  git tag v1.0
+  git commit -q --allow-empty -m later
+  "$WTCODE" v1.0 true >/dev/null 2>&1
+  assert_eq "$(git rev-parse main)" "$(git rev-parse refs/heads/v1-0)" \
+    "new branch should fork from the default base, not the tag"
+}
+
+test_head_argument_is_refused() {
+  local dir=$1
+  git remote add origin "$dir"
+  git update-ref refs/remotes/origin/main HEAD
+  git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  "$WTCODE" HEAD true >/dev/null 2>&1 && return 1
+  "$WTCODE" origin/head true >/dev/null 2>&1 && return 1
+  assert_eq "" "$(git for-each-ref refs/heads/head)" "no branch named head"
 }
 
 test_slash_in_new_branch_name() {
@@ -661,6 +713,80 @@ test_trust_flags_not_overwritten_if_entry_exists() {
     "an existing project entry must not be touched, even if incomplete"
 }
 
+# --mode FILE -- its permissions, e.g. -rw-------
+--mode() { ls -l "$1" | cut -c1-10; }
+
+test_trust_keeps_symlinked_claude_json_and_its_mode() {
+  local dir=$1
+  # a dotfiles setup, through a chain of relative links
+  mkdir "$dir/dotfiles"
+  echo '{"keep":"me","projects":{}}' >"$dir/dotfiles/claude.json"
+  chmod 600 "$dir/dotfiles/claude.json"
+  ln -s claude.json "$dir/dotfiles/link"
+  ln -s dotfiles/link "$HOME/.claude.json"
+
+  local bin; bin=$(--fake-claude-bin)
+  PATH="$bin:$PATH" "$WTCODE" newbranch claude >/dev/null 2>&1
+  rm -rf "$bin"
+
+  assert_eq dotfiles/link "$(readlink "$HOME/.claude.json")" "~/.claude.json stays a symlink" || return 1
+  assert_eq claude.json "$(readlink "$dir/dotfiles/link")" "the link it points to stays too" || return 1
+  assert_eq "me true" "$(jq -r --arg p "$GIT_WORKTREE_ROOT/newbranch" \
+    '"\(.keep) \(.projects[$p].hasTrustDialogAccepted)"' "$dir/dotfiles/claude.json")" \
+    "the target is updated" || return 1
+  assert_eq -rw------- "$(--mode "$dir/dotfiles/claude.json")" "mode is kept" || return 1
+  assert_eq "claude.json link" "$(echo $(ls -A "$dir/dotfiles"))" "no temp file or lock left"
+}
+
+test_trust_from_parallel_launches_is_not_lost() {
+  local dir=$1 i n=8
+  # big enough that the launches' read-modify-writes overlap
+  jq -n '{projects: ([range(300) | {key: "/p/\(.)", value: {x: ("x" * 500)}}] | from_entries)}' \
+    >"$HOME/.claude.json"
+  for ((i = 1; i <= n; i++)); do "$WTCODE" ":b$i" true >/dev/null 2>&1; done
+
+  local bin; bin=$(--fake-claude-bin)
+  for ((i = 1; i <= n; i++)); do PATH="$bin:$PATH" "$WTCODE" "b$i" claude >/dev/null 2>&1 & done
+  wait
+  rm -rf "$bin"
+
+  for ((i = 1; i <= n; i++)); do
+    assert_eq true "$(jq --arg p "$GIT_WORKTREE_ROOT/b$i" '.projects[$p].hasTrustDialogAccepted' "$HOME/.claude.json")" \
+      "b$i should be trusted" || return 1
+  done
+  assert_eq $((300 + n)) "$(jq '.projects | length' "$HOME/.claude.json")" "other entries are kept"
+}
+
+test_trust_leaves_an_unparsable_claude_json_alone() {
+  local dir=$1 out
+  echo '{"projects":' >"$HOME/.claude.json"
+
+  local bin; bin=$(--fake-claude-bin)
+  out=$(PATH="$bin:$PATH" "$WTCODE" newbranch claude 2>&1)
+  rm -rf "$bin"
+
+  assert_eq '{"projects":' "$(cat "$HOME/.claude.json")" "file is untouched" || return 1
+  assert_contains "$out" "could not update" "says so" || return 1
+  assert_contains "$out" "$GIT_WORKTREE_ROOT/newbranch" "claude still launches" || return 1
+  assert_eq "" "$(ls -A "$HOME" | grep wtcode)" "no temp file or lock left"
+}
+
+test_trust_gives_up_at_once_in_a_read_only_dir() {
+  local dir=$1 out
+  mkdir "$dir/ro"
+  echo '{"projects":{}}' >"$dir/ro/claude.json"
+  ln -s ro/claude.json "$HOME/.claude.json"
+  chmod 500 "$dir/ro"
+
+  local bin; bin=$(--fake-claude-bin)
+  out=$(PATH="$bin:$PATH" "$WTCODE" newbranch claude 2>&1)
+  rm -rf "$bin"
+  chmod 700 "$dir/ro"
+
+  assert_contains "$out" "cannot write next to" "says why, not that it is locked" || return 1
+  assert_contains "$out" "$GIT_WORKTREE_ROOT/newbranch" "claude still launches"
+}
+
 test_no_provisioning_for_non_claude_tools() {
   local dir=$1
   mkdir -p "$dir/.claude"
@@ -703,6 +829,50 @@ test_no_provisioning_for_non_claude_tools() {
 --recording-tool() {
   printf '#!/usr/bin/env bash\n{ pwd; printf "%%s|" "$@"; echo; } > %q\n%s\n' "$2" "${3-}" > "$1"
   chmod +x "$1"
+}
+
+# the modes that type the command: a brief with all that typing would garble
+# (tabs, newlines, !word) and far too long for the tty must arrive intact
+test_typed_modes_deliver_a_long_multiline_arg() {
+  local dir=$1 mode i
+  --private-tmux "$dir"; export SHELL=/bin/bash
+  mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"
+  for mode in send-keys new-window split-window; do
+    for i in 3 600; do   # short enough to type but unsafe; and over tmux's ~16KB as well
+      rm -f "$dir/ran"
+      perl -e 'print qq(- it\x27s "quoted" \$HOME !bang\ttab 한글\n) x shift' $i > "$dir/brief.md"
+      assert_eq "$i" "$(grep -c '!bang' "$dir/brief.md")" "(the brief itself)" || return 1
+      printf 'WTCODE_TMUX_MODE=%s exec %q br-%s tool "$(cat %q)" 2>%q\n' "$mode" "$WTCODE" "$mode-$i" "$dir/brief.md" "$dir/err" > "$dir/go"
+      PATH="$dir/bin:$PATH" tmux new-session -d -s "$mode-$i" -c "$dir"
+      tmux send-keys -t "$mode-$i" "PATH=$dir/bin:\$PATH bash $dir/go" Enter
+      # (the window's own PATH needn't have the tool: the server's does, as started here)
+      --wait-for "$dir/ran" || { cat "$dir/err" >&2; return 1; }
+      perl -e 'select undef,undef,undef,0.2'
+      assert_eq "$GIT_WORKTREE_ROOT/br-$mode-$i
+$(<"$dir/brief.md")|" "$(<"$dir/ran")" "$mode, $i lines: intact, in the worktree" || return 1
+    done
+  done
+}
+
+test_launch_script_is_kept_for_rerun_and_goes_with_the_worktree() {
+  local dir=$1 wt=$GIT_WORKTREE_ROOT/again script
+  --private-tmux "$dir"; export SHELL=/bin/bash
+  mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"
+  printf 'WTCODE_TMUX_MODE=send-keys exec %q :again aliased $'"'two\\\\nlines'"'\n' "$WTCODE" > "$dir/go"
+  echo "alias aliased='$dir/bin/tool via-alias'" > "$dir/.bash_profile"   # ($HOME is $dir)
+  tmux new-session -d -s p -c "$dir"
+  tmux send-keys -t p "bash $dir/go" Enter
+  --wait-for "$dir/ran" || return 1
+  script=$(ls "$dir"/.git/worktrees/again/wtcode-launch-*.sh) || return 1
+  assert_eq "" "$(git -C "$wt" status --porcelain)" "invisible to git" || return 1
+  perl -e 'select undef,undef,undef,0.3'; rm "$dir/ran"
+  tmux send-keys -t p Up Enter
+  --wait-for "$dir/ran" || return 1
+  assert_eq "$wt
+via-alias|two
+lines|" "$(<"$dir/ran")" "up-arrow reruns the same command" || return 1
+  git worktree remove "$wt" || return 1
+  [[ ! -e $script ]] || { echo "  $(red FAIL): script outlived its worktree" >&2; return 1; }
 }
 
 test_detached_inside_tmux_starts_an_unselected_window() {
@@ -775,21 +945,25 @@ test_detached_keeps_the_callers_env_out() {
 }
 
 test_detached_in_terminal_app_opens_a_window() {
-  local dir=$1 out line script long
+  local dir=$1 out script long
   --fake-osascript "$dir" 0
   mkdir -p "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"
-  long=$(printf 'word %.0s' {1..300})
-  out=$(TERM_PROGRAM=Apple_Terminal PATH="$dir/bin:$PATH" "$WTCODE" --detached :term tool $'two\nlines' "$long" 2>&1) ||
+  out=$(TERM_PROGRAM=Apple_Terminal PATH="$dir/bin:$PATH" "$WTCODE" --detached :term tool "a b" 2>&1) ||
     { echo "  $(red FAIL): $out" >&2; return 1; }
   assert_contains "$out" "new Terminal window" "says where it went" || return 1
-  line=$(<"$dir/osascript.args")
-  [[ $line == "cd $GIT_WORKTREE_ROOT/term && bash "*wtcode-run.* ]] ||
-    { echo "  $(red FAIL): expected a cd and a script to run, got: $line" >&2; return 1; }
-  script=${line#*&& bash }
-  (cd "$GIT_WORKTREE_ROOT/term" && PATH="$dir/bin:$PATH" bash "$script")
+  assert_eq "cd $GIT_WORKTREE_ROOT/term && tool 'a b'" "$(<"$dir/osascript.args")" "types the cd and the command, as given" || return 1
+  # what fits in characters but not in bytes goes in a script too
+  TERM_PROGRAM=Apple_Terminal PATH="$dir/bin:$PATH" "$WTCODE" --detached :term3 tool "$(printf '한%.0s' {1..300})" >/dev/null 2>&1 || return 1
+  [[ $(<"$dir/osascript.args") == "cd "*" && . "*/wtcode-launch-*.sh ]] || { echo "  $(red FAIL): 900 bytes of Korean were typed in" >&2; return 1; }
+  # too long to type: a script runs it instead, args intact
+  long=$(printf 'word %.0s' {1..300})
+  TERM_PROGRAM=Apple_Terminal PATH="$dir/bin:$PATH" "$WTCODE" --detached :term2 tool $'two\nlines' "$long" >/dev/null 2>&1 || return 1
+  script=$(<"$dir/osascript.args")
+  [[ $script == "cd $GIT_WORKTREE_ROOT/term2 && . "*/wtcode-launch-*.sh ]] || { echo "  $(red FAIL): expected a cd and a script to run, got: $script" >&2; return 1; }
+  script=${script#*&& . }
+  (cd "$GIT_WORKTREE_ROOT/term2" && PATH="$dir/bin:$PATH" bash "$script")
   assert_eq "two
 lines|$long|" "$(sed -n '2,$p' "$dir/ran")" "the script runs the command, newlines included" || return 1
-  [[ ! -e $script ]] || { echo "  $(red FAIL): the script should remove itself" >&2; return 1; }
 }
 
 test_detached_fails_when_terminal_app_does() {
@@ -808,6 +982,8 @@ ALL_TESTS=(
   test_branch_on_different_named_worktree
   test_chaotic_case_branch_wins_over_dir
   test_matching_branch_and_dir_still_works
+  test_branch_name_prefix_is_not_a_match
+  test_remote_name_finds_drifted_local_branch
   test_trailing_colon_forces_new_branch
   test_leading_colon_still_works
   test_multi_colons_both_sides
@@ -817,6 +993,9 @@ ALL_TESTS=(
   test_after_suffix_resolves_via_precheck
   test_new_branch_default
   test_existing_branch_not_checked_out_anywhere
+  test_branch_sharing_a_tag_name_is_not_reset
+  test_tag_argument_is_just_a_new_branch_name
+  test_head_argument_is_refused
   test_slash_in_new_branch_name
   test_list_scopes
   test_list_orders
@@ -846,6 +1025,12 @@ ALL_TESTS=(
   test_no_provisioning_for_non_claude_tools
   test_provisions_trust_flags_in_claude_json
   test_trust_flags_not_overwritten_if_entry_exists
+  test_trust_keeps_symlinked_claude_json_and_its_mode
+  test_trust_from_parallel_launches_is_not_lost
+  test_trust_leaves_an_unparsable_claude_json_alone
+  test_trust_gives_up_at_once_in_a_read_only_dir
+  test_typed_modes_deliver_a_long_multiline_arg
+  test_launch_script_is_kept_for_rerun_and_goes_with_the_worktree
   test_detached_inside_tmux_starts_an_unselected_window
   test_detached_window_survives_the_tool_being_interrupted
   test_detached_refuses_without_tmux_or_a_known_terminal

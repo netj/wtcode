@@ -41,7 +41,7 @@ wtcode [--base REF] [--detached] [BRANCH] [CMD [CMD-ARGS...]]
 wtcode [--base REF] [--detached] --exec CMD [CMD-ARGS...]
 ```
 
-- **`BRANCH`** -- Git branch or worktree name. If omitted and [fzf](https://github.com/junegunn/fzf) is available, interactively select one. Surround with `:` to create a new branch (use `:::name` or `name:::` to avoid fzf matching the colons).
+- **`BRANCH`** -- Git branch or worktree name. If omitted and [fzf](https://github.com/junegunn/fzf) is available, interactively select one. An existing local branch, or a remote one given as `REMOTE/NAME`, is used as is; any other text is slugified into a new branch name. Tags and commits are not looked up (use `--base REF` to start from one). Surround with `:` to create a new branch (use `:::name` or `name:::` to avoid fzf matching the colons).
 - **`CMD`** -- Command to launch in the worktree. Defaults to `$WTCODE_TOOL`, or the first available of: `claude`, `aider`, `codex`, `$SHELL`.
   When `CMD` resolves to plain `claude` (no extra args) in a worktree that already existed, wtcode launches `claude /resume` so it opens straight into your last session there. Press `Esc` in the picker to start a new session instead.
 - **`--exec`** -- Skip the branch argument; select interactively via fzf, then launch `CMD`.
@@ -85,7 +85,7 @@ WTCODE_TOOL=cursor wtcode feature  # use cursor as default tool
 1. **Select/specify a branch** -- pass as argument or pick interactively with fzf
 2. **Create or switch to the worktree** -- worktrees are organized under `$GIT_WORKTREE_ROOT` (defaults to `../<repo>.worktrees/`)
 3. **Provision Claude Code, if that's what you're launching** -- when the resolved tool is `claude`, the worktree is auto-trusted (skips the "do you trust this folder" dialog) and `.claude/settings.json` / `.claude/settings.local.json` are symlinked in from the main repo if not already present -- never for other tools, never clobbering a file that's already there
-4. **Launch the tool** -- runs the specified command (or smart default) inside the worktree
+4. **Launch the tool** -- runs the specified command (or smart default) inside the worktree. A command too long or not safe to type into a shell, such as `wtcode foo claude "$(cat brief.md)"`, is saved as a script, `wtcode-launch-<hash>.sh`, named by its content, and that's sourced instead. Scripts are kept in the worktree's git dir (`git rev-parse --git-dir`), so they can be rerun from shell history. A linked worktree's scripts go away with `git worktree remove`; the main checkout's pile up in `.git/` until you delete them
 
 ## Dependencies
 

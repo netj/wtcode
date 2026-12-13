@@ -38,9 +38,25 @@ fi
 ${WTCODE_DEBUG:+set -x}
 
 --msg() { echo "wtcode: $*" >&2; }
+# @q ARG... -- the args as POSIX shell words, for typing into any shell or
+# writing into a script: plain words stay bare (so an alias still expands),
+# anything else is single-quoted by bash's own `alias` printing, which does
+# '...' with '\'' the same in bash 3.2 through 5 (unlike set -x, ${a@Q} and
+# printf %q, which use $'..' in bash 5). newlines, tabs, $, !, etc. are then
+# taken literally by bash, zsh and sh/dash.
 @q() {
-  local quoted=$({ set +x; } 2>/dev/null; exec 2>&1; PS4=; set -x; : "$@")
-  echo "${quoted:2}"  # lstrip the ': ' prefix to get the compact bash-quoted form
+  local a q out=()
+  for a; do
+    case $a in
+      '')     ;;  # empty: left bare it would vanish, so it must be ''
+      =*)     ;;  # leading =: zsh expands bare =foo to foo's path
+      *[!A-Za-z0-9_./:@+,=-]*) ;;  # whitespace, quotes, $, !, globs, ~, etc.
+      *)      out+=("$a"); continue ;;  # plain word: bare
+    esac
+    alias q="$a"; q=$(alias q); out+=("${q#*=}")
+  done
+  unalias q 2>/dev/null
+  printf '%s\n' "${out[*]-}"
 }
 --sanitize-branch-name() {
   printf '%s' "$1" |
@@ -62,6 +78,8 @@ Usage: wtcode [--base REF] [--detached] [BRANCH] [CMD [CMD-ARGS...]]
        wtcode [--base REF] [--detached] --exec CMD [CMD-ARGS...]
 
   BRANCH     Git branch or worktree name to switch to.
+             Any other text is slugified into a new branch name; tags and
+             commits are not looked up (use --base REF to start from one).
              If omitted and fzf is available, interactively select one.
              Surround with ':' to force creating a new branch
              (use multiple colons to avoid fzf matching, e.g., :::my-branch
@@ -621,6 +639,10 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
     }'
 }
 
+# whether exactly this ref exists. unlike rev-parse, never resolves a revision
+# (tag, commit, HEAD~1) or, on macOS, a name that differs only in case
+--ref-exists() { git for-each-ref --format='%(refname)' "$1" | grep -qxF "$1"; }
+
 ###############################################################################
 ## --enter-git-worktree -- select branch and create/switch worktree
 ###############################################################################
@@ -668,8 +690,9 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
   fi
 
   # sanitize free-form text into a valid git branch name
-  # (skip if it already matches an existing branch/ref to preserve case)
-  if $force_new_branch || ! git rev-parse --verify "$branch_name" &>/dev/null; then
+  # (an existing local or remote branch is taken as is)
+  if $force_new_branch ||
+     ! { --ref-exists "refs/heads/$branch_name" || --ref-exists "refs/remotes/$branch_name"; }; then
     branch_name=$(--sanitize-branch-name "$branch_name")
     : ${branch_name:?branch name is empty after sanitization}
   fi
@@ -686,13 +709,21 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
     done
   fi
 
+  # a new branch "head" makes HEAD ambiguous on case-insensitive filesystems
+  if [[ $branch_name == head ]] && ! --ref-exists refs/heads/head; then
+    --msg "not creating a branch named 'head'"
+    exit 1
+  fi
+
   # if the branch is already checked out on a worktree, use that worktree
   # regardless of its directory name — avoids "already checked out" failures
   # when branches and worktree directories have drifted apart (e.g., after
   # something like claude ran `git checkout` inside a worktree)
-  if ! $force_new_branch && [[ -z ${remote_branch-} ]]; then
+  if ! $force_new_branch; then
     local existing_worktree
-    existing_worktree=$(git for-each-ref --format='%(worktreepath)' "refs/heads/$branch_name" 2>/dev/null)
+    # (the pattern also matches branches under $branch_name/, so compare names)
+    existing_worktree=$(git for-each-ref --format='%(refname) %(worktreepath)' "refs/heads/$branch_name" 2>/dev/null |
+      awk -v ref="refs/heads/$branch_name" '$1 == ref {print substr($0, length(ref) + 2)}')
     if [[ -n $existing_worktree ]]; then
       --msg "branch '$branch_name' is checked out at: $existing_worktree"
       cd "$existing_worktree"
@@ -733,15 +764,15 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
   if [[ -e "$worktree_path"/.git ]]; then
     --msg "using existing worktree: $worktree_path"
     WTCODE_WORKTREE_EXISTED=true
-  elif [[ -n ${remote_branch-} ]] && ! git rev-parse --verify "refs/heads/$branch_name" &>/dev/null; then
+  elif [[ -n ${remote_branch-} ]] && ! --ref-exists "refs/heads/$branch_name"; then
     # remote branch: create local tracking branch in a new worktree
     --msg "creating worktree for remote branch: $remote_branch"
     git worktree add -b "$branch_name" "$worktree_path" "$remote_branch"
     git -C "$worktree_path" branch --set-upstream-to="$remote_branch" "$branch_name"
-  elif git rev-parse "$branch_name" &>/dev/null; then
+  elif --ref-exists "refs/heads/$branch_name"; then
     # branch exists, just check it out in a new worktree with the same name
     --msg "creating worktree for branch: $branch_name"
-    git worktree add -B "$branch_name" "$worktree_path" "$(git rev-parse "$branch_name")"
+    git worktree add "$worktree_path" "$branch_name"
   else
     # fork a base ref and create the new worktree: defaults to origin/HEAD
     # (falling back to origin/main, origin/master, then the current HEAD);
@@ -760,26 +791,71 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
 }
 
 ###############################################################################
+## --trust-claude-project -- add a worktree to Claude Code's ~/.claude.json
+###############################################################################
+# --trust-claude-project DIR -- mark DIR as trusted in ~/.claude.json, unless it
+# has an entry there already. Newer Claude Code versions also gate a separate
+# "pre-approves N tool permissions" onboarding screen (shown when
+# .claude/settings.local.json grants auto-approve rules) that
+# hasTrustDialogAccepted alone doesn't suppress -- hasCompletedProjectOnboarding
+# is needed too.
+#
+# The new content is renamed into place, so no one reads a half-written file. It
+# is written over a `cp -p` of the original to keep its mode, next to wherever a
+# symlinked ~/.claude.json points, so the link stays a link.
+#
+# wtcode instances take turns (mkdir is the lock; macOS has no flock), so that
+# parallel launches don't drop each other's entries. Still unprotected: claude
+# doesn't take this lock, so what it writes between our read and our rename is
+# lost.
+--trust-claude-project() (   # (a subshell, for its variables and trap)
+  export worktree_path=$1
+  file=$HOME/.claude.json
+  while [[ -L $file ]]; do
+    link=$(readlink "$file")
+    [[ $link == /* ]] || link=$(dirname "$file")/$link
+    file=$link
+  done
+  has_entry='.projects[env.worktree_path]'
+  if jq -e "$has_entry" "$file" &>/dev/null; then return 0; fi
+
+  # (else every mkdir fails below, as if the lock were held)
+  if [[ ! -w $(dirname "$file") ]]; then
+    --msg "not pre-trusting this worktree for claude: cannot write next to $file"
+    return 0
+  fi
+
+  lock=$file.wtcode.lock tries=0
+  until mkdir "$lock" 2>/dev/null; do
+    if (( ++tries > 100 )); then   # ~10s
+      --msg "not pre-trusting this worktree for claude: could not lock $lock (remove it if no other wtcode is running)"
+      return 0
+    fi
+    sleep 0.1
+  done
+  tmp=$file.wtcode.tmp
+  trap 'rm -f "$tmp"; rmdir "$lock"' EXIT
+
+  if jq -e "$has_entry" "$file" &>/dev/null; then return 0; fi   # added meanwhile
+  # -s: jq succeeds with no output on an empty file, e.g. one being rewritten
+  cp -p "$file" "$tmp" &&
+    jq '.projects[env.worktree_path] = {hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true}' \
+      "$file" >"$tmp" &&
+    [[ -s $tmp ]] &&
+    mv -f "$tmp" "$file" ||
+    --msg "not pre-trusting this worktree for claude: could not update $file"
+)
+
+###############################################################################
 ## --provision-claude-settings -- Claude Code setup, only when launching claude
 ###############################################################################
 # Everything Claude-Code-specific lives here so it runs once, synchronously,
 # before dispatch -- regardless of tmux mode -- and only when the resolved
 # tool is actually `claude`. See the call site in --launch-code-tool.
 --provision-claude-settings() {
-  # auto-trust this worktree in Claude Code's global config. Newer Claude
-  # Code versions also gate a separate "pre-approves N tool permissions"
-  # onboarding screen (shown when .claude/settings.local.json grants
-  # auto-approve rules) that hasTrustDialogAccepted alone doesn't suppress --
-  # hasCompletedProjectOnboarding is needed too.
+  # auto-trust this worktree in Claude Code's global config
   if type jq &>/dev/null && [[ -f ~/.claude.json ]]; then
-    (
-      export worktree_path="$PWD"
-      jq -e '.projects[env.worktree_path]' ~/.claude.json &>/dev/null || {
-        jq '.projects[env.worktree_path] = ({} | .hasTrustDialogAccepted = true | .hasCompletedProjectOnboarding = true)' \
-          ~/.claude.json >~/.claude.json.wtcode.$$
-        mv -f ~/.claude.json.wtcode.$$ ~/.claude.json
-      }
-    )
+    --trust-claude-project "$PWD"
   fi
 
   # symlink project-local settings from the main worktree, if not already
@@ -827,6 +903,47 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
 }
 
 ###############################################################################
+## --typeable-command -- a command line that survives being typed into a shell
+###############################################################################
+# Typing is how a command gets into a shell's history, but it only works for
+# plain, short ones: until the shell is back at its prompt (wtcode itself is
+# still running in it, or it's just starting) the tty buffers the input, and
+# drops what exceeds MAX_CANON (1024 bytes on macOS); a tmux command can't
+# exceed ~16KB; and shells act on a typed tab, newline, or !word. So a command
+# like `claude "$(cat brief.md)"` goes into a script, and sourcing that is
+# typed instead: it runs in the same shell, aliases and all, as if typed.
+
+# --launch-script LINE... -- save these lines as a script, print its path.
+# it's kept, so the command can be rerun from history, or looked into; in the
+# worktree's own git dir, so it's invisible to git and removed along with the
+# worktree (an untracked file would get committed, or block the removal)
+--launch-script() {
+  local script tmp
+  script=$(git rev-parse --absolute-git-dir) || return 1
+  # named by a hash of its content: the same command reuses its script, so
+  # history holds one line per command (12 digits: different ones won't collide
+  # even after years of them piling up in the main checkout's .git)
+  script+=/wtcode-launch-$(printf '%s\n' "$@" | git hash-object --stdin | cut -c1-12).sh
+  # written aside, then moved in: a shell still reading the old one (bash reads
+  # scripts as it goes) or sourcing it right now never sees a half-written file
+  tmp=$(mktemp "$script.XXXXXX") || return 1   # (mktemp makes it 0600)
+  printf '%s\n' '#!/usr/bin/env bash' "$@" > "$tmp" && mv -f "$tmp" "$script" || { rm -f "$tmp"; return 1; }
+  echo "$script"
+}
+
+# --typeable-command CMD... -- CMD quoted, or a line sourcing a script of it
+--typeable-command() {
+  local cmd script
+  cmd=$(@q "$@")
+  # (bytes, not characters, with the `cd` to the worktree typed before it)
+  if [[ "$*" == *[[:cntrl:]]* ]] || (( $(printf 'cd %s && %s\n' "$(@q "$PWD")" "$cmd" | wc -c) > 900 )); then
+    script=$(--launch-script "$cmd") || return 1
+    cmd=". $(@q "$script")"
+  fi
+  printf '%s\n' "$cmd"
+}
+
+###############################################################################
 ## --terminal-send-keys -- tmux-like send-keys for GUI terminal apps
 ###############################################################################
 # Reuses the current tab/window in the surrounding terminal app, outside
@@ -845,8 +962,7 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
 # emulator signal (TERM_PROGRAM/TERMINAL_EMULATOR, as in ~/.zprofile) at all.
 --terminal-send-keys() {
   local worktree_path="$PWD"
-  local cd_cmd="cd $(@q "$worktree_path")"
-  local run_cmd="$(@q "$@")"
+  local cd_cmd="cd $(@q "$worktree_path")" run_cmd
 
   # TODO: support Linux/general-unix terminals (and SSH sessions) too --
   # e.g. terminals with OSC 7/6 + a way to inject text (wezterm cli,
@@ -856,6 +972,7 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
 
   local termprog=${TERM_PROGRAM-${TERMINAL_EMULATOR-}}
   [[ -n $termprog ]] || return 1
+  run_cmd=$(--typeable-command "$@") || return 1
   if type -- "--terminal-send-keys--macos--$termprog" &>/dev/null; then
     "--terminal-send-keys--macos--$termprog" "$cd_cmd" "$run_cmd"
   else
@@ -944,10 +1061,6 @@ APPLESCRIPT
 # typed into or selected, and wtcode returns right away. Only inside tmux or
 # Terminal.app; anywhere else wtcode refuses (starting a tmux server of its
 # own would hand the caller's env to every window that server ever opens).
-#
-# The tool runs from a throwaway script, so a prompt of any length gets
-# through: a tmux command can't carry ~16KB, and a tty's line buffer drops
-# typed input past 1024 bytes (MAX_CANON on macOS).
 
 # fail before picking or creating a worktree, if --detached can't work here
 --check-detached() {
@@ -955,15 +1068,6 @@ APPLESCRIPT
   [[ -n ${TMUX:-} || ${TERM_PROGRAM-} == Apple_Terminal ]] && return 0
   --msg "--detached only works inside tmux or Terminal.app"
   exit 1
-}
-
-# --launch-script LINE... -- a throwaway script of these lines, which removes
-# itself as it starts; prints its path
---launch-script() {
-  local script
-  script=$(mktemp "${TMPDIR:-/tmp}/wtcode-run.XXXXXX") || exit
-  { echo 'rm -f -- "$0"'; printf '%s\n' "$@"; } > "$script" || exit
-  echo "$script"
 }
 
 --launch-detached() {
@@ -974,25 +1078,25 @@ APPLESCRIPT
   fi
 }
 
-# a new window in the current session, not selected. once the tool exits, a
-# shell takes over there, so the window stays open. `trap : INT`: a tool ended
-# with ^C must not take the bash running it down too (bash exits on a child's
-# SIGINT), or the window would close instead
+# a new window in the current session, not selected, running the tool from a
+# script. once the tool exits, a shell takes over there, so the window stays
+# open. `trap : INT`: a tool ended with ^C must not take the bash running it
+# down too (bash exits on a child's SIGINT), or the window would close instead
 --launch-detached--tmux() {
   local script out
-  script=$(--launch-script 'trap : INT' "$(@q "$@")" 'exec "${SHELL:-sh}" -l')
+  script=$(--launch-script 'trap : INT' "$(@q "$@")" 'exec "${SHELL:-sh}" -l') || exit
   out=$(tmux new-window -d -c "$PWD" -n "$(basename "$PWD")" \
-    -P -F '#{session_name}:#{window_index} #{pane_id}' -- "$BASH" "$script") ||
-    { rm -f "$script"; exit 1; }
+    -P -F '#{session_name}:#{window_index} #{pane_id}' -- "$BASH" "$script") || exit
   --msg "started in the background, in tmux window $out"
 }
 
-# `do script` opens a new window and types into its shell, and Terminal brings
-# it to the front, so the window that was in front is put back on top after
+# `do script` opens a new window and types the command into its shell, and
+# Terminal brings it to the front, so the window that was in front is put back
+# on top after
 --launch-detached--Apple_Terminal() {
-  local script
-  script=$(--launch-script "$(@q "$@")")
-  osascript - "cd $(@q "$PWD") && bash $(@q "$script")" >/dev/null <<'APPLESCRIPT' ||
+  local cmd
+  cmd=$(--typeable-command "$@") || exit
+  osascript - "cd $(@q "$PWD") && $cmd" >/dev/null <<'APPLESCRIPT' ||
 on run argv
   tell application "Terminal"
     set prev to missing value
@@ -1002,7 +1106,7 @@ on run argv
   end tell
 end run
 APPLESCRIPT
-    { rm -f "$script"; --msg "could not open a new Terminal window"; exit 1; }
+    { --msg "could not open a new Terminal window"; exit 1; }
   --msg "started in the background, in a new Terminal window"
 }
 
@@ -1050,7 +1154,9 @@ APPLESCRIPT
     case $mode in
       send-keys|split-window|new-window)
         local worktree_path="$PWD"
-        local cmd="cd $(@q "$worktree_path") && $(@q "$@")"
+        local cmd
+        cmd=$(--typeable-command "$@") || exit
+        cmd="cd $(@q "$worktree_path") && $cmd"
 
         case $mode in
           send-keys)
