@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "wtcode"
-version = "0.8.0"
+version = "0.8.1"
 description = "Launch your favorite code tool in a git worktree"
 license = "MIT"
 readme = "README.md"
