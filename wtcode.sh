@@ -697,7 +697,7 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
   # regardless of its directory name — avoids "already checked out" failures
   # when branches and worktree directories have drifted apart (e.g., after
   # something like claude ran `git checkout` inside a worktree)
-  if ! $force_new_branch && [[ -z ${remote_branch-} ]]; then
+  if ! $force_new_branch; then
     local existing_worktree
     # (the pattern also matches branches under $branch_name/, so compare names)
     existing_worktree=$(git for-each-ref --format='%(refname) %(worktreepath)' "refs/heads/$branch_name" 2>/dev/null |

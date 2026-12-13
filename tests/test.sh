@@ -146,6 +146,15 @@ test_branch_name_prefix_is_not_a_match() {
   assert_contains "$out" "cannot lock ref" "feature/a and feature/b: should try to create feature"
 }
 
+test_remote_name_finds_drifted_local_branch() {
+  local dir=$1 out
+  git remote add origin "$dir"
+  git update-ref refs/remotes/origin/feature HEAD
+  git worktree add -q "$GIT_WORKTREE_ROOT/other" -b feature
+  out=$("$WTCODE" origin/feature pwd 2>/dev/null | tail -1)
+  assert_eq "$GIT_WORKTREE_ROOT/other" "$out" "origin/feature should cd to where local feature is checked out"
+}
+
 ###############################################################################
 # tests for trailing-colon parsing (commit a80608f)
 ###############################################################################
@@ -843,6 +852,7 @@ ALL_TESTS=(
   test_chaotic_case_branch_wins_over_dir
   test_matching_branch_and_dir_still_works
   test_branch_name_prefix_is_not_a_match
+  test_remote_name_finds_drifted_local_branch
   test_trailing_colon_forces_new_branch
   test_leading_colon_still_works
   test_multi_colons_both_sides
