@@ -1083,9 +1083,11 @@ APPLESCRIPT
 # open. `trap : INT`: a tool ended with ^C must not take the bash running it
 # down too (bash exits on a child's SIGINT), or the window would close instead
 --launch-detached--tmux() {
-  local script out
+  local script session out
   script=$(--launch-script 'trap : INT' "$(@q "$@")" 'exec "${SHELL:-sh}" -l') || exit
-  out=$(tmux new-window -d -c "$PWD" -n "$(basename "$PWD")" \
+  # the caller's session, by its pane: left to itself, tmux may pick another
+  session=$(tmux display -p ${TMUX_PANE:+-t "$TMUX_PANE"} '#{session_id}') || exit
+  out=$(tmux new-window -d -t "$session:" -c "$PWD" -n "$(basename "$PWD")" \
     -P -F '#{session_name}:#{window_index} #{pane_id}' -- "$BASH" "$script") || exit
   --msg "started in the background, in tmux window $out"
 }

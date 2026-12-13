@@ -879,7 +879,8 @@ test_detached_inside_tmux_starts_an_unselected_window() {
   local dir=$1 out long
   --private-tmux "$dir"
   tmux new-session -d -s mine -x 120 -y 40
-  export TMUX="$(tmux display -p '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p '#{pane_id}')
+  tmux new-session -d -s other   # the most recent: tmux's own guess
+  export TMUX="$(tmux display -p -t mine '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p -t mine '#{pane_id}')
   mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"
   # a prompt far longer than a tty line buffer takes (MAX_CANON is 1024 on
   # macOS), and than a tmux command can carry (~16KB)
