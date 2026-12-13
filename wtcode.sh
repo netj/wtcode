@@ -1033,6 +1033,34 @@ APPLESCRIPT
   --msg "started in the background, in a new Terminal window"
 }
 
+# tmux copies into a new window the PATH of the client asking for it, so ask
+# with the server's own: the window then gets what one opened by hand would
+--tmux-new-window() {
+  local tmux path
+  tmux=$(command -v tmux)
+  path=$("$tmux" show-environment -g PATH 2>/dev/null) || path=PATH=/usr/bin:/bin
+  env "$path" "$tmux" new-window -d "$@"
+}
+
+# new-session may start the tmux server, which keeps its client's env as the
+# global one for every window it will ever open. so ask from the user's login
+# env rather than the caller's: empty but for who and where the user is, then
+# filled in by their login shell. -E: nothing copied into the session either
+--tmux-new-session() {
+  local v vars=() start socket_dir='unset TMUX_TMPDIR'
+  for v in HOME USER LOGNAME SHELL TERM LANG LC_ALL LC_CTYPE SSH_AUTH_SOCK; do
+    [[ -z ${!v-} ]] || vars+=("$v=${!v}")
+  done
+  # the same server socket as ours, whatever the profile says
+  [[ -z ${TMUX_TMPDIR-} ]] || socket_dir="export $(@q "TMUX_TMPDIR=$TMUX_TMPDIR")"
+  start=$(--launch-script "$socket_dir" \
+    "exec $(@q "$(command -v tmux)" new-session -d -E "$@")") || return 1
+  local out
+  out=$(env -i "${vars[@]}" "${SHELL:-/bin/sh}" -l -c "exec '$BASH' '$start'") ||
+    { rm -f "$start"; return 1; }
+  echo "${out##*$'\n'}"   # a login profile may print things of its own first
+}
+
 # tmux, inside it or not. Prints where it went: SESSION:WINDOW %PANE
 --launch-detached--tmux() {
   if ! type tmux &>/dev/null; then
@@ -1047,22 +1075,25 @@ APPLESCRIPT
   # non-interactive bash running it down too (bash exits on a child's SIGINT),
   # or the window would close instead of leaving the shell
   script=$(--launch-script \
+    "cd $(@q "$PWD") || exit" \
     'trap : INT' \
     "$(@q "$@")" \
     'exec "${SHELL:-sh}" -l') || exit
-  local opts=(-c "$PWD" -n "$name" -P -F '#{session_name}:#{window_index} #{pane_id}') run=("$BASH" "$script")
+  local opts=(-c "$PWD" -n "$name" -P -F '#{session_name}:#{window_index} #{pane_id}')
+  # through a login shell, as a fresh terminal would: PATH etc. are the user's
+  local run=("${SHELL:-/bin/sh}" -l -i -c "exec '$BASH' '$script'")
   if [[ -n ${TMUX:-} ]]; then
     local session
     session=$(tmux display -p ${TMUX_PANE:+-t "$TMUX_PANE"} '#{session_id}') &&
-    out=$(tmux new-window -d -t "$session:" "${opts[@]}" -- "${run[@]}") ||
+    out=$(--tmux-new-window -t "$session:" "${opts[@]}" -- "${run[@]}") ||
       { rm -f "$script"; exit 1; }
     --msg "started in the background, in tmux window $out"
   else
     # one session collects them all; new-session is the fallback, not a
     # has-session check first, so two wtcodes racing to create it both work
-    out=$(tmux new-window -d -t =wtcode-detached: "${opts[@]}" -- "${run[@]}" 2>/dev/null) ||
-    out=$(tmux new-session -d -s wtcode-detached "${opts[@]}" -- "${run[@]}" 2>/dev/null) ||
-    out=$(tmux new-window -d -t =wtcode-detached: "${opts[@]}" -- "${run[@]}") ||
+    out=$(--tmux-new-window -t =wtcode-detached: "${opts[@]}" -- "${run[@]}" 2>/dev/null) ||
+    out=$(--tmux-new-session -s wtcode-detached "${opts[@]}" -- "${run[@]}" 2>/dev/null) ||
+    out=$(--tmux-new-window -t =wtcode-detached: "${opts[@]}" -- "${run[@]}") ||
       { rm -f "$script"; exit 1; }
     --msg "started in the background, in tmux window $out -- see it with: tmux attach -t wtcode-detached"
   fi

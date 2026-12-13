@@ -701,7 +701,7 @@ test_no_provisioning_for_non_claude_tools() {
 
 # --recording-tool PATH OUT [THEN] -- a tool that records to OUT where it
 # ran and what it got, then runs THEN. (detached tools are given by path:
-# wtcode passes on no environment, PATH included -- the window has its own)
+# wtcode passes on no environment, PATH included -- the window has the login one)
 --recording-tool() {
   printf '#!/usr/bin/env bash\n{ pwd; printf "%%s|" "$@"; echo; } > %q\n%s\n' "$2" "${3-}" > "$1"
   chmod +x "$1"
@@ -757,6 +757,47 @@ test_detached_outside_tmux_collects_into_one_session() {
   assert_eq "$GIT_WORKTREE_ROOT/one" "$(sed -n 1p "$dir/ran1")" "first in its worktree" || return 1
   assert_eq "$GIT_WORKTREE_ROOT/two" "$(sed -n 1p "$dir/ran2")" "second in its worktree" || return 1
   assert_eq "one two" "$(tmux list-windows -t =wtcode-detached -F '#{window_name}' | tr '\n' ' ' | sed 's/ $//')" "both in one wtcode-detached session"
+}
+
+# the server this starts, and every window it opens later, must have the
+# user's login env, nothing of the caller's
+test_detached_starts_tmux_with_the_login_env_not_the_callers() {
+  local dir=$1 n
+  --private-tmux "$dir"
+  mkdir "$dir/bin" "$dir/profile-bin"
+  # a login profile that sets PATH, and is chatty about it
+  echo "echo welcome; PATH=\$PATH:$dir/profile-bin" > "$dir/.profile"
+  for n in 1 2; do
+    --recording-tool "$dir/profile-bin/tool$n" "$dir/ran$n" "env > $dir/env$n.tmp; mv $dir/env$n.tmp $dir/env$n"
+  done
+  # by bare name, so only the profile's PATH can find it in the window
+  for n in 1 2; do
+    WTCODE_TEST_LEAK=1 DISPLAY=leak PATH="$dir/leak-bin:$PATH" \
+      "$WTCODE" --detached ":w$n" "tool$n" >/dev/null 2>&1 || return 1
+    --wait-for "$dir/env$n" || return 1
+    assert_eq "" "$(grep -i leak "$dir/env$n")" "launch $n sees nothing of the caller's" || return 1
+  done
+  assert_eq "" "$(tmux show-environment -g | grep -i leak)" "nor does the server" || return 1
+  assert_eq "" "$(tmux show-environment -t =wtcode-detached | grep -i leak)" "nor the session"
+}
+
+test_detached_reports_a_tmux_server_that_wont_start() {
+  local dir=$1 rc=0
+  --private-tmux "$dir"
+  : > "$dir/tmux/tmux-$(id -u)"   # a file where the socket dir has to go
+  "$WTCODE" --detached :no true >/dev/null 2>&1 || rc=$?
+  [[ $rc -ne 0 ]] || { echo "  $(red FAIL): should fail when tmux can't start" >&2; return 1; }
+}
+
+test_detached_inside_tmux_keeps_the_callers_env_out() {
+  local dir=$1
+  --private-tmux "$dir"
+  tmux new-session -d -s mine
+  export TMUX="$(tmux display -p '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p '#{pane_id}')
+  mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran" "env > $dir/env.tmp; mv $dir/env.tmp $dir/env"
+  WTCODE_TEST_LEAK=1 PATH="$dir/leak-bin:$PATH" "$WTCODE" --detached :in "$dir/bin/tool" >/dev/null 2>&1 || return 1
+  --wait-for "$dir/env" || return 1
+  assert_eq "" "$(grep -i leak "$dir/env")" "sees nothing of the caller's"
 }
 
 # --fake-osascript DIR REPLY -- an osascript that records its args, one per
@@ -871,6 +912,9 @@ ALL_TESTS=(
   test_detached_inside_tmux_starts_an_unselected_window
   test_detached_window_survives_the_tool_being_interrupted
   test_detached_outside_tmux_collects_into_one_session
+  test_detached_starts_tmux_with_the_login_env_not_the_callers
+  test_detached_inside_tmux_keeps_the_callers_env_out
+  test_detached_reports_a_tmux_server_that_wont_start
   test_detached_in_terminal_app_opens_a_window
   test_detached_falls_back_to_tmux_when_terminal_app_fails
   test_detached_without_tmux_fails_instead_of_exec
