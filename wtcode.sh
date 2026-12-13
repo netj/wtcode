@@ -834,6 +834,43 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
 }
 
 ###############################################################################
+## --typeable-command -- a command line that survives being typed into a shell
+###############################################################################
+# Typing is how a command gets into a shell's history, but it only works for
+# plain, short ones: until the shell is back at its prompt (wtcode itself is
+# still running in it, or it's just starting) the tty buffers the input, and
+# drops what exceeds MAX_CANON (1024 bytes on macOS); a tmux command can't
+# exceed ~16KB; and shells act on a typed tab, newline, or !word. So a command
+# like `claude "$(cat brief.md)"` goes into a script, and running that is
+# typed instead.
+
+# --launch-script LINE... -- save these lines as a script, print its path.
+# it's kept, so the command can be rerun from history, or looked into; in the
+# worktree's own git dir, so it's invisible to git and removed along with the
+# worktree (an untracked file would get committed, or block the removal)
+--launch-script() {
+  local script
+  script=$(git rev-parse --absolute-git-dir) || return 1
+  script+=/wtcode-launch-$(date +%Y%m%d-%H%M%S)
+  [[ ! -e $script.sh ]] || script+=-$$   # another launch in the same second
+  (umask 077; printf '%s\n' '#!/usr/bin/env bash' "$@" > "$script.sh") || return 1
+  echo "$script.sh"
+}
+
+# --typeable-command CMD... -- CMD quoted, or a line running a script of it
+--typeable-command() {
+  local cmd script
+  cmd=$(@q "$@")
+  # (bytes, not characters, with the `cd` to the worktree typed before it)
+  if [[ "$*" == *[[:cntrl:]]* ]] || (( $(printf 'cd %s && %s\n' "$(@q "$PWD")" "$cmd" | wc -c) > 900 )); then
+    # exec: so ^C and ^Z reach the shell from the tool as if it was typed
+    script=$(--launch-script "exec $cmd") || return 1
+    cmd="bash $(@q "$script")"
+  fi
+  printf '%s\n' "$cmd"
+}
+
+###############################################################################
 ## --terminal-send-keys -- tmux-like send-keys for GUI terminal apps
 ###############################################################################
 # Reuses the current tab/window in the surrounding terminal app, outside
@@ -852,8 +889,7 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
 # emulator signal (TERM_PROGRAM/TERMINAL_EMULATOR, as in ~/.zprofile) at all.
 --terminal-send-keys() {
   local worktree_path="$PWD"
-  local cd_cmd="cd $(@q "$worktree_path")"
-  local run_cmd="$(@q "$@")"
+  local cd_cmd="cd $(@q "$worktree_path")" run_cmd
 
   # TODO: support Linux/general-unix terminals (and SSH sessions) too --
   # e.g. terminals with OSC 7/6 + a way to inject text (wezterm cli,
@@ -863,6 +899,7 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
 
   local termprog=${TERM_PROGRAM-${TERMINAL_EMULATOR-}}
   [[ -n $termprog ]] || return 1
+  run_cmd=$(--typeable-command "$@") || return 1
   if type -- "--terminal-send-keys--macos--$termprog" &>/dev/null; then
     "--terminal-send-keys--macos--$termprog" "$cd_cmd" "$run_cmd"
   else
@@ -951,11 +988,9 @@ APPLESCRIPT
 # typed into, selected or resized, and wtcode returns right away.
 #
 # Where it can, the tool is run as the new window's own command rather than
-# typed into a fresh shell there (as the send-keys modes do): input typed
-# before that shell is ready goes through the tty's line buffer, which drops
-# whatever exceeds MAX_CANON (1024 bytes on macOS) -- a long prompt for claude
-# would never run. Once the tool exits, a login shell takes over in the
-# worktree, so the window stays open there like it would after a send-keys.
+# typed into a fresh shell there (as the send-keys modes do). Once the tool
+# exits, a login shell takes over in the worktree, so the window stays open
+# there like it would after a send-keys.
 #
 # Backends, the first that applies:
 #   inside tmux      a new, unselected window in the current session
@@ -985,28 +1020,13 @@ APPLESCRIPT
   --launch-detached--tmux "$@"
 }
 
-# --launch-script LINE... -- a throwaway script of these lines, which removes
-# itself as it starts; prints its path. keeps a command of any length out of
-# what has size limits: a tty's line buffer, a tmux command (~16KB)
---launch-script() {
-  local script
-  script=$(mktemp "${TMPDIR:-/tmp}/wtcode-run.XXXXXX") || return 1
-  { echo 'rm -f -- "$0"'; printf '%s\n' "$@"; } > "$script" || { rm -f "$script"; return 1; }
-  echo "$script"
-}
-
 # Terminal.app: `do script` without `in` opens a new window, which Terminal
 # also brings to the front -- so the window that was in front is put back on
 # top right after. Unlike tmux, Terminal can only type the command into the
-# new window's shell. Lines that may not fit the tty's buffer (see above) go
-# in a throwaway script; then that's what's typed
+# new window's shell
 --launch-detached--macos--Apple_Terminal() {
-  local cd_cmd="cd $(@q "$PWD")" run_cmd="$(@q "$@")" result script=
-  # the tty's limit is in bytes, and both lines are queued before the shell reads them
-  if (( $(printf '%s\n%s\n' "$cd_cmd" "$run_cmd" | wc -c) > 900 )); then
-    script=$(--launch-script "$run_cmd") || return 1
-    run_cmd="bash $(@q "$script")"
-  fi
+  local cd_cmd="cd $(@q "$PWD")" run_cmd result
+  run_cmd=$(--typeable-command "$@") || return 1
   result=$(osascript - "$cd_cmd" "$run_cmd" <<'APPLESCRIPT'
 on run argv
   tell application "Terminal"
@@ -1025,11 +1045,8 @@ on run argv
   end tell
 end run
 APPLESCRIPT
-  ) || result=
-  if [[ $result != OK ]]; then
-    [[ -z $script ]] || rm -f "$script"   # (the tmux fallback writes its own)
-    return 1
-  fi
+  ) || return 1
+  [[ $result == OK ]] || return 1
   --msg "started in the background, in a new Terminal window"
 }
 
@@ -1042,8 +1059,7 @@ APPLESCRIPT
   local name out script
   name=$(git branch --show-current 2>/dev/null) || name=
   [[ -n $name ]] || name=$(basename "$PWD")
-  # what the window runs, in a script: a tmux command can't carry a long
-  # prompt. `trap : INT`: a tool ended with ^C must not take the
+  # always a script here, as there's more to run than the tool. `trap : INT`: a tool ended with ^C must not take the
   # non-interactive bash running it down too (bash exits on a child's SIGINT),
   # or the window would close instead of leaving the shell
   script=$(--launch-script \
@@ -1054,16 +1070,14 @@ APPLESCRIPT
   if [[ -n ${TMUX:-} ]]; then
     local session
     session=$(tmux display -p ${TMUX_PANE:+-t "$TMUX_PANE"} '#{session_id}') &&
-    out=$(tmux new-window -d -t "$session:" "${opts[@]}" -- "${run[@]}") ||
-      { rm -f "$script"; exit 1; }
+    out=$(tmux new-window -d -t "$session:" "${opts[@]}" -- "${run[@]}") || exit
     --msg "started in the background, in tmux window $out"
   else
     # one session collects them all; new-session is the fallback, not a
     # has-session check first, so two wtcodes racing to create it both work
     out=$(tmux new-window -d -t =wtcode-detached: "${opts[@]}" -- "${run[@]}" 2>/dev/null) ||
     out=$(tmux new-session -d -s wtcode-detached "${opts[@]}" -- "${run[@]}" 2>/dev/null) ||
-    out=$(tmux new-window -d -t =wtcode-detached: "${opts[@]}" -- "${run[@]}") ||
-      { rm -f "$script"; exit 1; }
+    out=$(tmux new-window -d -t =wtcode-detached: "${opts[@]}" -- "${run[@]}") || exit
     --msg "started in the background, in tmux window $out -- see it with: tmux attach -t wtcode-detached"
   fi
 }
@@ -1112,7 +1126,9 @@ APPLESCRIPT
     case $mode in
       send-keys|split-window|new-window)
         local worktree_path="$PWD"
-        local cmd="cd $(@q "$worktree_path") && $(@q "$@")"
+        local cmd
+        cmd=$(--typeable-command "$@") || exit
+        cmd="cd $(@q "$worktree_path") && $cmd"
 
         case $mode in
           send-keys)
