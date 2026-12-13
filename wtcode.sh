@@ -841,8 +841,8 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
 # still running in it, or it's just starting) the tty buffers the input, and
 # drops what exceeds MAX_CANON (1024 bytes on macOS); a tmux command can't
 # exceed ~16KB; and shells act on a typed tab, newline, or !word. So a command
-# like `claude "$(cat brief.md)"` goes into a script, and running that is
-# typed instead.
+# like `claude "$(cat brief.md)"` goes into a script, and sourcing that is
+# typed instead: it runs in the same shell, aliases and all, as if typed.
 
 # --launch-script LINE... -- save these lines as a script, print its path.
 # it's kept, so the command can be rerun from history, or looked into; in the
@@ -857,15 +857,14 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
   echo "$script.sh"
 }
 
-# --typeable-command CMD... -- CMD quoted, or a line running a script of it
+# --typeable-command CMD... -- CMD quoted, or a line sourcing a script of it
 --typeable-command() {
   local cmd script
   cmd=$(@q "$@")
   # (bytes, not characters, with the `cd` to the worktree typed before it)
   if [[ "$*" == *[[:cntrl:]]* ]] || (( $(printf 'cd %s && %s\n' "$(@q "$PWD")" "$cmd" | wc -c) > 900 )); then
-    # exec: so ^C and ^Z reach the shell from the tool as if it was typed
-    script=$(--launch-script "exec $cmd") || return 1
-    cmd="bash $(@q "$script")"
+    script=$(--launch-script "$cmd") || return 1
+    cmd=". $(@q "$script")"
   fi
   printf '%s\n' "$cmd"
 }
