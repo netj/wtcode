@@ -899,6 +899,39 @@ lines|$long|" "$(sed -n '2,$p' "$dir/ran")" "args arrive intact, however long, n
   assert_eq "2" "$(tmux list-windows -t mine | wc -l | tr -d ' ')" "window kept open after the tool exits"
 }
 
+test_detached_split_opens_an_unselected_pane() {
+  local dir=$1 out
+  --private-tmux "$dir"
+  tmux new-session -d -s mine -x 120 -y 40
+  tmux new-session -d -s other
+  export TMUX="$(tmux display -p -t mine '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p -t mine '#{pane_id}')
+  mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"; --recording-tool "$dir/bin/tool2" "$dir/ran2"
+  out=$("$WTCODE" --detached --split :pane "$dir/bin/tool" "a b" 2>&1) ||
+    { echo "  $(red FAIL): $out" >&2; return 1; }
+  assert_contains "$out" "in tmux pane mine:0 %" "says where it went" || return 1
+  --wait-for "$dir/ran" || return 1
+  assert_eq "$GIT_WORKTREE_ROOT/pane" "$(sed -n 1p "$dir/ran")" "ran in the new worktree" || return 1
+  assert_eq "a b|" "$(sed -n 2p "$dir/ran")" "args intact" || return 1
+  assert_eq "1 2 $TMUX_PANE" "$(tmux display -p -t mine '#{session_windows} #{window_panes} #{pane_id}')" "a second pane in the same window, the current one still selected" || return 1
+  # the env var does the same
+  WTCODE_DETACHED=true WTCODE_TMUX_MODE=split-window "$WTCODE" :pane2 "$dir/bin/tool2" >/dev/null 2>&1 || return 1
+  --wait-for "$dir/ran2" || return 1
+  assert_eq "3" "$(tmux display -p -t mine '#{window_panes}')" "WTCODE_TMUX_MODE=split-window splits too"
+}
+
+test_split_without_detached_runs_in_the_new_pane() {
+  local dir=$1 out
+  --private-tmux "$dir"
+  tmux new-session -d -s mine -x 120 -y 40
+  export TMUX="$(tmux display -p -t mine '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p -t mine '#{pane_id}')
+  mkdir "$dir/bin"; --recording-tool "$dir/bin/tool" "$dir/ran"
+  "$WTCODE" --split :sp "$dir/bin/tool" >/dev/null 2>&1 || return 1
+  --wait-for "$dir/ran" || return 1
+  assert_eq "$GIT_WORKTREE_ROOT/sp" "$(sed -n 1p "$dir/ran")" "ran in the new worktree" || return 1
+  assert_eq "2" "$(tmux display -p -t mine '#{window_panes}')" "in a split pane" || return 1
+  [[ $(tmux display -p -t mine '#{pane_id}') != "$TMUX_PANE" ]] || { echo "  $(red FAIL): the new pane should be selected" >&2; return 1; }
+}
+
 test_detached_window_survives_the_tool_being_interrupted() {
   local dir=$1 pane
   --private-tmux "$dir"
@@ -1034,6 +1067,8 @@ ALL_TESTS=(
   test_launch_script_is_kept_for_rerun_and_goes_with_the_worktree
   test_detached_inside_tmux_starts_an_unselected_window
   test_detached_window_survives_the_tool_being_interrupted
+  test_detached_split_opens_an_unselected_pane
+  test_split_without_detached_runs_in_the_new_pane
   test_detached_refuses_without_tmux_or_a_known_terminal
   test_detached_keeps_the_callers_env_out
   test_detached_in_terminal_app_opens_a_window

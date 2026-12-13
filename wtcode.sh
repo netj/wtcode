@@ -74,8 +74,8 @@ WTCODE_VERSION=0.7.1
   cat <<USAGE
 wtcode $WTCODE_VERSION -- launch a code tool in a git worktree
 
-Usage: wtcode [--base REF] [--detached] [BRANCH] [CMD [CMD-ARGS...]]
-       wtcode [--base REF] [--detached] --exec CMD [CMD-ARGS...]
+Usage: wtcode [--base REF] [--detached] [--split] [BRANCH] [CMD [CMD-ARGS...]]
+       wtcode [--base REF] [--detached] [--split] --exec CMD [CMD-ARGS...]
 
   BRANCH     Git branch or worktree name to switch to.
              Any other text is slugified into a new branch name; tags and
@@ -96,9 +96,15 @@ Usage: wtcode [--base REF] [--detached] [BRANCH] [CMD [CMD-ARGS...]]
              current pane/window alone (same as WTCODE_DETACHED=true), e.g. for
              a coding agent spinning off a sub-task into its own worktree.
              Inside tmux, runs in a new window of the current session that
-             isn't selected. In Terminal.app (macOS), opens a new window
-             behind the current one. Anywhere else, wtcode refuses to run.
-             Overrides WTCODE_TMUX_MODE/WTCODE_TERMINAL_MODE.
+             isn't selected (with --split, a new pane below the current one).
+             In Terminal.app (macOS), opens a new window behind the current
+             one. Anywhere else, wtcode refuses to run.
+             Overrides WTCODE_TMUX_MODE/WTCODE_TERMINAL_MODE, except for
+             WTCODE_TMUX_MODE=split-window.
+
+  --split    Inside tmux, launch in a new pane below the current one (same as
+             WTCODE_TMUX_MODE=split-window). With --detached, the current pane
+             stays selected and the tool runs as the new pane's own command.
 
 Interactive picker keys (when BRANCH is omitted):
   ctrl-s     scope: all, worktree, local, remote (all and worktree also show and
@@ -1079,13 +1085,19 @@ APPLESCRIPT
   fi
 }
 
-# a new window in the current session, not selected, running the tool from a
-# script. once the tool exits, a shell takes over there, so the window stays
-# open. `trap : INT`: a tool ended with ^C must not take the bash running it
+# a new window in the current session (or with WTCODE_TMUX_MODE=split-window,
+# a pane below the caller's), not selected, running the tool from a script.
+# once the tool exits, a shell takes over there, so it stays open. `trap : INT`: a tool ended with ^C must not take the bash running it
 # down too (bash exits on a child's SIGINT), or the window would close instead
 --launch-detached--tmux() {
   local script session out
   script=$(--launch-script 'trap : INT' "$(@q "$@")" 'exec "${SHELL:-sh}" -l') || exit
+  if [[ $WTCODE_TMUX_MODE == split-window ]]; then
+    out=$(tmux split-window -d -v ${TMUX_PANE:+-t "$TMUX_PANE"} -c "$PWD" \
+      -P -F '#{session_name}:#{window_index} #{pane_id}' -- "$BASH" "$script") || exit
+    --msg "started in the background, in tmux pane $out"
+    return
+  fi
   # the caller's session, by its pane: left to itself, tmux may pick another
   session=$(tmux display -p ${TMUX_PANE:+-t "$TMUX_PANE"} '#{session_id}') || exit
   out=$(tmux new-window -d -t "$session:" -c "$PWD" -n "$(basename "$PWD")" \
@@ -1237,12 +1249,13 @@ APPLESCRIPT
   --launch-code-tool "$@"
 }
 
-# global options (before BRANCH/CMD): --base REF, --detached
-while [[ ${1-} == --base || ${1-} == --base=* || ${1-} == --detached ]]; do
+# global options (before BRANCH/CMD): --base REF, --detached, --split
+while [[ ${1-} == --base || ${1-} == --base=* || ${1-} == --detached || ${1-} == --split ]]; do
   case $1 in
     --base=*) WTCODE_BASE_REF=${1#--base=}; shift ;;
     --base)   WTCODE_BASE_REF=${2:?--base needs a ref}; shift 2 ;;
     --detached) WTCODE_DETACHED=true; shift ;;
+    --split)    WTCODE_TMUX_MODE=split-window; shift ;;
   esac
 done
 

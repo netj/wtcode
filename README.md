@@ -37,8 +37,8 @@ ln -s "$PWD/wtcode.sh" /usr/local/bin/wtcode
 ## Usage
 
 ```
-wtcode [--base REF] [--detached] [BRANCH] [CMD [CMD-ARGS...]]
-wtcode [--base REF] [--detached] --exec CMD [CMD-ARGS...]
+wtcode [--base REF] [--detached] [--split] [BRANCH] [CMD [CMD-ARGS...]]
+wtcode [--base REF] [--detached] [--split] --exec CMD [CMD-ARGS...]
 ```
 
 - **`BRANCH`** -- Git branch or worktree name. If omitted and [fzf](https://github.com/junegunn/fzf) is available, interactively select one. An existing local branch, or a remote one given as `REMOTE/NAME`, is used as is; any other text is slugified into a new branch name. Tags and commits are not looked up (use `--base REF` to start from one). Surround with `:` to create a new branch (use `:::name` or `name:::` to avoid fzf matching the colons).
@@ -47,11 +47,12 @@ wtcode [--base REF] [--detached] --exec CMD [CMD-ARGS...]
 - **`--exec`** -- Skip the branch argument; select interactively via fzf, then launch `CMD`.
 - **`--base REF`** -- Fork a brand-new branch from `REF`.
 - **`--detached`** -- Start `CMD` in the background and return right away, leaving your current pane/window alone. Useful when a coding agent spins off a sub-task into its own worktree, e.g. `wtcode --detached :fix-x claude "fix x"`. Where the tool goes:
-  - inside tmux: a new window in the current session, not selected
+  - inside tmux: a new window in the current session, not selected (with `--split`, a new pane below the current one)
   - in Terminal.app: a new Terminal window, with the window you were in put back in front
   - anywhere else: wtcode refuses to run
 
   wtcode only sets the working directory: the tool gets the new window's own environment, not the caller's (though tmux does pass on the caller's `PATH`), so a tool that needs particular env vars should set them itself (e.g. a wrapper script). When the tool exits, the window stays open on a shell in the worktree.
+- **`--split`** -- Inside tmux, launch in a new pane below the current one, instead of the current pane (same as `WTCODE_TMUX_MODE=split-window`). With `--detached`, your pane stays selected, e.g. `wtcode --detached --split :fix-x claude "fix x"`.
 - **`--help`** / **`--version`** -- Show help or version info.
 
 ### Examples
