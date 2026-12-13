@@ -699,7 +699,9 @@ enter: pick highlighted (or typed text if nothing matches)   alt-enter: use type
   # something like claude ran `git checkout` inside a worktree)
   if ! $force_new_branch && [[ -z ${remote_branch-} ]]; then
     local existing_worktree
-    existing_worktree=$(git for-each-ref --format='%(worktreepath)' "refs/heads/$branch_name" 2>/dev/null)
+    # (the pattern also matches branches under $branch_name/, so compare names)
+    existing_worktree=$(git for-each-ref --format='%(refname) %(worktreepath)' "refs/heads/$branch_name" 2>/dev/null |
+      awk -v ref="refs/heads/$branch_name" '$1 == ref {print substr($0, length(ref) + 2)}')
     if [[ -n $existing_worktree ]]; then
       --msg "branch '$branch_name' is checked out at: $existing_worktree"
       cd "$existing_worktree"

@@ -134,6 +134,18 @@ test_matching_branch_and_dir_still_works() {
   assert_eq "$GIT_WORKTREE_ROOT/foo" "$out" "matching branch+dir should still resolve"
 }
 
+test_branch_name_prefix_is_not_a_match() {
+  local dir=$1 out
+  # "feature" is only a path prefix of these; it is not a branch itself
+  git worktree add -q "$GIT_WORKTREE_ROOT/b" -b feature/b
+  out=$("$WTCODE" feature pwd 2>&1) && { echo "  expected failure, got: $out" >&2; return 1; }
+  # git itself refuses `feature` next to `feature/*`, and says why
+  assert_contains "$out" "cannot lock ref" "only feature/b: should try to create feature" || return 1
+  git branch feature/a
+  out=$("$WTCODE" feature pwd 2>&1) && { echo "  expected failure, got: $out" >&2; return 1; }
+  assert_contains "$out" "cannot lock ref" "feature/a and feature/b: should try to create feature"
+}
+
 ###############################################################################
 # tests for trailing-colon parsing (commit a80608f)
 ###############################################################################
@@ -830,6 +842,7 @@ ALL_TESTS=(
   test_branch_on_different_named_worktree
   test_chaotic_case_branch_wins_over_dir
   test_matching_branch_and_dir_still_works
+  test_branch_name_prefix_is_not_a_match
   test_trailing_colon_forces_new_branch
   test_leading_colon_still_works
   test_multi_colons_both_sides
