@@ -1173,25 +1173,21 @@ APPLESCRIPT
         cmd=$(--typeable-command "$@") || exit
         cmd="cd $(@q "$worktree_path") && $cmd"
 
+        # the caller's pane, or a new one next to it: left to itself, tmux
+        # targets the active pane of the session's current window, which may
+        # be one the user is working in
+        local pane=${TMUX_PANE-} session
         case $mode in
-          send-keys)
-            # send to current pane
-            tmux send-keys "$cmd" Enter
-            return 0
-            ;;
           split-window)
-            # create split, send there
-            tmux split-window -v -c "$worktree_path"
-            tmux send-keys "$cmd" Enter
-            return 0
+            pane=$(tmux split-window -v ${pane:+-t "$pane"} -c "$worktree_path" -P -F '#{pane_id}') || exit
             ;;
           new-window)
-            # create window, send there
-            tmux new-window -c "$worktree_path"
-            tmux send-keys "$cmd" Enter
-            return 0
+            session=$(tmux display -p ${pane:+-t "$pane"} '#{session_id}') &&
+            pane=$(tmux new-window -t "$session:" -c "$worktree_path" -P -F '#{pane_id}') || exit
             ;;
         esac
+        tmux send-keys ${pane:+-t "$pane"} "$cmd" Enter
+        return 0
         ;;
       exec)
         # explicitly opt out of send-keys, fall through to exec

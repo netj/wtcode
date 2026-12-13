@@ -932,6 +932,26 @@ test_split_without_detached_runs_in_the_new_pane() {
   [[ $(tmux display -p -t mine '#{pane_id}') != "$TMUX_PANE" ]] || { echo "  $(red FAIL): the new pane should be selected" >&2; return 1; }
 }
 
+# typed into the caller's pane, or a new one next to it, even when the
+# session's current window is another one
+test_tmux_modes_target_the_callers_pane() {
+  local dir=$1 m ran
+  --private-tmux "$dir"
+  tmux new-session -d -s mine -x 120 -y 40
+  export TMUX="$(tmux display -p -t mine '#{socket_path},#{pid},#{session_id}')" TMUX_PANE=$(tmux display -p -t mine '#{pane_id}')
+  tmux new-window -t mine:   # now the current window
+  tmux new-session -d -s other
+  mkdir "$dir/bin"
+  for m in send-keys split-window new-window; do
+    --recording-tool "$dir/bin/$m" "$dir/ran.$m" "echo \$TMUX_PANE > $dir/pane.$m"
+    WTCODE_TMUX_MODE=$m "$WTCODE" ":$m" "$dir/bin/$m" >/dev/null 2>&1 || return 1
+    --wait-for "$dir/pane.$m" || return 1
+  done
+  assert_eq "$TMUX_PANE" "$(<"$dir/pane.send-keys")" "send-keys types into the caller's pane" || return 1
+  assert_eq "mine:0" "$(tmux display -p -t "$(<"$dir/pane.split-window")" '#{session_name}:#{window_index}')" "split-window splits the caller's window" || return 1
+  assert_eq "mine" "$(tmux display -p -t "$(<"$dir/pane.new-window")" '#{session_name}')" "new-window opens in the caller's session"
+}
+
 test_detached_window_survives_the_tool_being_interrupted() {
   local dir=$1 pane
   --private-tmux "$dir"
@@ -1067,6 +1087,7 @@ ALL_TESTS=(
   test_launch_script_is_kept_for_rerun_and_goes_with_the_worktree
   test_detached_inside_tmux_starts_an_unselected_window
   test_detached_window_survives_the_tool_being_interrupted
+  test_tmux_modes_target_the_callers_pane
   test_detached_split_opens_an_unselected_pane
   test_split_without_detached_runs_in_the_new_pane
   test_detached_refuses_without_tmux_or_a_known_terminal
