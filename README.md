@@ -47,12 +47,12 @@ wtcode [--base REF] [--detached] [--split] --exec CMD [CMD-ARGS...]
 - **`--exec`** -- Skip the branch argument; select interactively via fzf, then launch `CMD`.
 - **`--base REF`** -- Fork a brand-new branch from `REF`.
 - **`--detached`** -- Start `CMD` in the background and return right away, leaving your current pane/window alone. Useful when a coding agent spins off a sub-task into its own worktree, e.g. `wtcode --detached :fix-x claude "fix x"`. Where the tool goes:
-  - inside tmux: a new window in the current session, not selected (with `--split`, a new pane below the current one)
+  - inside tmux: a new window in the current session, not selected (with `--split`, a new pane)
   - in Terminal.app: a new Terminal window, with the window you were in put back in front
   - anywhere else: wtcode refuses to run
 
-  wtcode only sets the working directory: the tool gets the new window's own environment, not the caller's (though tmux does pass on the caller's `PATH`), so a tool that needs particular env vars should set them itself (e.g. a wrapper script). When the tool exits, the window stays open on a shell in the worktree.
-- **`--split`** -- Inside tmux, launch in a new pane below the current one, instead of the current pane (same as `WTCODE_TMUX_MODE=split-window`). With `--detached`, your pane stays selected, e.g. `wtcode --detached --split :fix-x claude "fix x"`.
+  wtcode only sets the working directory: the tool gets the new window's own environment, not the caller's (though tmux does pass on the caller's `PATH`), so a tool that needs particular env vars should set them itself (e.g. a wrapper script). The command is typed into the new window's shell, as `cd WORKTREE && CMD`, so it is in that shell's history, and the window stays open on that shell when the tool exits.
+- **`--split`** -- Inside tmux, launch in a new pane instead of the current one (same as `WTCODE_TMUX_MODE=split-window`). It takes half the window, across its full height on the right when the window is 120+ columns wide, else across its full width at the top, so there is always room for it however many panes are open. With `--detached`, your pane stays selected, e.g. `wtcode --detached --split :fix-x claude "fix x"`.
 - **`--help`** / **`--version`** -- Show help or version info.
 
 ### Examples

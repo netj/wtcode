@@ -96,15 +96,17 @@ Usage: wtcode [--base REF] [--detached] [--split] [BRANCH] [CMD [CMD-ARGS...]]
              current pane/window alone (same as WTCODE_DETACHED=true), e.g. for
              a coding agent spinning off a sub-task into its own worktree.
              Inside tmux, runs in a new window of the current session that
-             isn't selected (with --split, a new pane below the current one).
+             isn't selected (with --split, a new pane: see below).
              In Terminal.app (macOS), opens a new window behind the current
              one. Anywhere else, wtcode refuses to run.
              Overrides WTCODE_TMUX_MODE/WTCODE_TERMINAL_MODE, except for
              WTCODE_TMUX_MODE=split-window.
 
-  --split    Inside tmux, launch in a new pane below the current one (same as
-             WTCODE_TMUX_MODE=split-window). With --detached, the current pane
-             stays selected and the tool runs as the new pane's own command.
+  --split    Inside tmux, launch in a new pane (same as
+             WTCODE_TMUX_MODE=split-window), across the window's full height
+             on the right in a window 120+ columns wide, else its full width
+             at the top, taking half of it. With --detached, the current pane
+             stays selected.
 
 Interactive picker keys (when BRANCH is omitted):
   ctrl-s     scope: all, worktree, local, remote (all and worktree also show and
@@ -134,7 +136,7 @@ Environment variables:
   WTCODE_TMUX_MODE       When in tmux, control how the tool is launched:
                            send-keys    - send command to current pane (default in tmux,
                                           unless run by a known AI coding agent -- see below)
-                           split-window - create split pane with send-keys
+                           split-window - create split pane with send-keys (see --split)
                            new-window   - create new window with send-keys
                            exec         - exec the tool directly (opt out of send-keys)
   WTCODE_TERMINAL_MODE   Outside tmux, control how the tool is launched:
@@ -1064,10 +1066,11 @@ APPLESCRIPT
 ## --launch-detached -- start the tool out of sight, without taking focus
 ###############################################################################
 # For spinning off parallel work, e.g. a coding agent starting a sub-task in
-# its own worktree: the tool gets a window of its own, nothing current is
-# typed into or selected, and wtcode returns right away. Only inside tmux or
-# Terminal.app; anywhere else wtcode refuses (starting a tmux server of its
-# own would hand the caller's env to every window that server ever opens).
+# its own worktree: the tool gets a window (or pane) of its own, nothing
+# current is typed into or selected, and wtcode returns right away. Only
+# inside tmux (see --tmux-launch) or Terminal.app; anywhere else wtcode
+# refuses (starting a tmux server of its own would hand the caller's env to
+# every window that server ever opens).
 
 # fail before picking or creating a worktree, if --detached can't work here
 --check-detached() {
@@ -1075,34 +1078,6 @@ APPLESCRIPT
   [[ -n ${TMUX:-} || ${TERM_PROGRAM-} == Apple_Terminal ]] && return 0
   --msg "--detached only works inside tmux or Terminal.app"
   exit 1
-}
-
---launch-detached() {
-  if [[ -n ${TMUX:-} ]]; then
-    --launch-detached--tmux "$@"
-  else
-    --launch-detached--Apple_Terminal "$@"
-  fi
-}
-
-# a new window in the current session (or with WTCODE_TMUX_MODE=split-window,
-# a pane below the caller's), not selected, running the tool from a script.
-# once the tool exits, a shell takes over there, so it stays open. `trap : INT`: a tool ended with ^C must not take the bash running it
-# down too (bash exits on a child's SIGINT), or the window would close instead
---launch-detached--tmux() {
-  local script session out
-  script=$(--launch-script 'trap : INT' "$(@q "$@")" 'exec "${SHELL:-sh}" -l') || exit
-  if [[ $WTCODE_TMUX_MODE == split-window ]]; then
-    out=$(tmux split-window -d -v ${TMUX_PANE:+-t "$TMUX_PANE"} -c "$PWD" \
-      -P -F '#{session_name}:#{window_index} #{pane_id}' -- "$BASH" "$script") || exit
-    --msg "started in the background, in tmux pane $out"
-    return
-  fi
-  # the caller's session, by its pane: left to itself, tmux may pick another
-  session=$(tmux display -p ${TMUX_PANE:+-t "$TMUX_PANE"} '#{session_id}') || exit
-  out=$(tmux new-window -d -t "$session:" -c "$PWD" -n "$(basename "$PWD")" \
-    -P -F '#{session_name}:#{window_index} #{pane_id}' -- "$BASH" "$script") || exit
-  --msg "started in the background, in tmux window $out"
 }
 
 # `do script` opens a new window and types the command into its shell, and
@@ -1123,6 +1098,51 @@ end run
 APPLESCRIPT
     { --msg "could not open a new Terminal window"; exit 1; }
   --msg "started in the background, in a new Terminal window"
+}
+
+###############################################################################
+## --tmux-launch -- type the command into the caller's pane, or a new one
+###############################################################################
+# Typed, as `cd WORKTREE && CMD`, so it lands in that shell's history, and
+# the shell is still there when the tool exits. Where it's typed, by
+# WTCODE_TMUX_MODE: the caller's pane (send-keys), a new pane (split-window)
+# or window (new-window). With --detached, a new pane or window that isn't
+# selected: a window unless split-window. Everything is targeted from the
+# caller's pane: left to itself, tmux picks the active pane of the session's
+# current window, which may be one the user is working in.
+#
+# A new pane is split across the window's whole edge (split-window -f) and
+# takes half of it, like tmux-pain-control's \ in a wide window and optmux's -
+# otherwise: splitting the caller's pane alone would keep shrinking it, until
+# tmux has no space for a new pane. When even that no longer fits, a new
+# window it is.
+--tmux-launch() {
+  local mode=$WTCODE_TMUX_MODE d= cmd pane=${TMUX_PANE-} session out side kind
+  if [[ $WTCODE_DETACHED == true ]]; then
+    d=-d
+    [[ $mode == split-window ]] || mode=new-window
+  fi
+  cmd=$(--typeable-command "$@") || exit
+  cmd="cd $(@q "$PWD") && $cmd"
+  local fmt='#{session_name}:#{window_index} #{pane_id}'
+  if [[ $mode == split-window ]]; then
+    side=(-v -b)   # above, so the caller's pane keeps its bottom edge
+    (( $(tmux display -p ${pane:+-t "$pane"} '#{window_width}') < 120 )) || side=(-h)
+    if out=$(tmux split-window $d -f "${side[@]}" ${pane:+-t "$pane"} -c "$PWD" -P -F "$fmt" 2>/dev/null); then
+      kind=pane
+    else
+      --msg "no room for a new pane in this window, so a new window instead"
+      mode=new-window
+    fi
+  fi
+  if [[ $mode == new-window ]]; then
+    session=$(tmux display -p ${pane:+-t "$pane"} '#{session_id}') &&
+    out=$(tmux new-window $d -t "$session:" -c "$PWD" -n "$(basename "$PWD")" -P -F "$fmt") || exit
+    kind=window
+  fi
+  [[ -z ${out-} ]] || pane=${out##* }
+  tmux send-keys ${pane:+-t "$pane"} "$cmd" Enter
+  [[ -z $d ]] || --msg "started in the background, in tmux $kind $out"
 }
 
 ###############################################################################
@@ -1157,43 +1177,27 @@ APPLESCRIPT
   --msg "launching: $*"
 
   if [[ $WTCODE_DETACHED == true ]]; then
-    --launch-detached "$@"
+    if [[ -n ${TMUX:-} ]]; then
+      --tmux-launch "$@"
+    else
+      --launch-detached--Apple_Terminal "$@"
+    fi
     return 0
   fi
 
   # when inside tmux, default to send-keys for command history access
   # set WTCODE_TMUX_MODE=exec to opt out and exec directly
   if [[ -n ${TMUX:-} ]] && type tmux &>/dev/null; then
-    local mode=$WTCODE_TMUX_MODE
-
-    case $mode in
+    case $WTCODE_TMUX_MODE in
       send-keys|split-window|new-window)
-        local worktree_path="$PWD"
-        local cmd
-        cmd=$(--typeable-command "$@") || exit
-        cmd="cd $(@q "$worktree_path") && $cmd"
-
-        # the caller's pane, or a new one next to it: left to itself, tmux
-        # targets the active pane of the session's current window, which may
-        # be one the user is working in
-        local pane=${TMUX_PANE-} session
-        case $mode in
-          split-window)
-            pane=$(tmux split-window -v ${pane:+-t "$pane"} -c "$worktree_path" -P -F '#{pane_id}') || exit
-            ;;
-          new-window)
-            session=$(tmux display -p ${pane:+-t "$pane"} '#{session_id}') &&
-            pane=$(tmux new-window -t "$session:" -c "$worktree_path" -P -F '#{pane_id}') || exit
-            ;;
-        esac
-        tmux send-keys ${pane:+-t "$pane"} "$cmd" Enter
+        --tmux-launch "$@"
         return 0
         ;;
       exec)
         # explicitly opt out of send-keys, fall through to exec
         ;;
       *)
-        --msg "unknown WTCODE_TMUX_MODE: $mode (expected: send-keys, split-window, new-window, exec)"
+        --msg "unknown WTCODE_TMUX_MODE: $WTCODE_TMUX_MODE (expected: send-keys, split-window, new-window, exec)"
         ;;
     esac
   fi
